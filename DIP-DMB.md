@@ -1,0 +1,182 @@
+# DMB — Migrating P2PKH funds with one SHRINCS signature
+
+| DIP field | Value |
+|---|---|
+| Number | Unassigned |
+| Short name | DMB |
+| Layer | Consensus (proposed soft fork) |
+| Type | Standards Track |
+| Status | Draft for discussion |
+| Requires | [Post-AI and post-quantum migration for Dogecoin](DIP-P2MR.md) |
+| Deployment | Separate activation after SegWit and P2MR |
+
+## Abstract
+
+Doge Migration Bind (DMB) lets a wallet migrate funds from multiple P2PKH addresses with one SHRINCS signature, provided their public keys have remained private until the spend. Nodes use existing block headers and the outputs being spent. They need no additional claim index or record of past public key disclosures. The wallet needs no prior P2MR balance.
+
+The recommended wallet policy dedicates a fresh SHRINCS key to each sweep. It uses at most one stateful signing position for that key and retains stateless recovery under the same commitment. This limits the signing state a wallet must manage while keeping the destination and fee subject to the owner’s approval at spend time.
+
+## Motivation and activation
+
+An ordinary migration discloses the legacy public key before the transaction confirms. DMB lets a wallet commit to a SHRINCS key before that disclosure and choose the fee and destinations later. The wallet still needs an independent source of funding for the commitment.
+
+Let `H_P` denote activation of the prerequisite DIP and `H_D` the first block enforcing DMB. Require **H_D > H_P** and an independent deployment decision. Never infer DMB activation from P2MR activation. If the prerequisite is inactive on the candidate parent’s chain, DMB must remain inactive. No height is assigned.
+
+- **Preparation.** From `H_P` until `H_D`, ordinary P2PKH spends remain valid. Nodes enforce only the reserved witness framing. A wallet may publish its commitment and save the confirmed transaction and block branch. It should wait for enforcement before revealing a hidden key. Allow at least DELAY blocks of public preparation before enforcement.
+- **Enforcement.** From `H_D`, determine coverage from the spent outputs even when witness data is absent. An empty or malformed proof fails for every covered spend. P2MR spends under A, B, C and D continue under the first DIP.
+- **Reorganizations.** Evaluate both deployments and the anchor against the candidate branch. On a tip change, recheck affected mempool transactions for the next block. Remove invalid spends and their descendants.
+
+## Two transactions
+
+1. **Commit.** The wallet generates a dedicated SHRINCS key pair for the batch. It binds each legacy public key to the same single-leaf P2MR policy B root. A publisher records the resulting Merkle root `M` in a 38-byte script, `OP_RETURN PUSH36 "DMB1" <M>`. The commitment transaction must draw on a separate funding source that does not reveal any of the public keys being migrated. The publisher needs no access to the wallet’s signing keys.
+2. **Migrate.** Once the commitment reaches a depth of `DELAY` blocks, the wallet chooses the destinations and fee. It can spend multiple outputs from each of several addresses covered by the same root in one transaction. The legacy inputs fund the fee.
+
+```text
+vin[0..n)    P2PKH    scriptSig = <ECDSA_ALL> <pk>
+vin[0]       witness = [ "DMS2" || PQKey || proof || signature ]
+vin[1..n)    witness = []
+vout[0..m)   payments
+```
+
+The first DIP reserves exactly this shape. Only input zero carries one witness item. Its complete length, including the four-byte prefix, must be at most 8,192 bytes. Reject additional items. A wallet must check the final size before disclosure and plan smaller batches if necessary. PQKey is the 48-byte SHRINCS public key. No companion input, annex or data output is required in the spend.
+
+## Binding and proof encoding
+
+```text
+T(tag, x) = SHA256(SHA256(tag) || SHA256(tag) || x)
+leaf(pk, R) = T("DogePQ/Bind/Leaf", CompactSize(len(pk)) || pk || R)
+branch(a,b) = T("DogePQ/Bind/Branch", min(a,b) || max(a,b))
+proof = h:u32 || position:u32 || vout:u32 || CompactSize(len(Tx_C)) || Tx_C
+        || block_branch || binding_branches
+```
+
+Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes. R is the [single-leaf policy B root](DIP-P2MR.md#single-leaf-commitment) computed from PQKey. This authorizing key does not constrain the payment destinations. Compare binding siblings lexicographically and promote an unpaired node unchanged. A single leaf is its own root M. Tx_C is the exact stripped commitment transaction. Each branch starts with a one-byte depth (0–32) followed by that many 32-byte siblings, bottom up.
+
+**Cross-DIP serialization check.** Use the policy B fixture from the first DIP and set pk to hex 02 followed by 32 bytes of hex 11. For a single leaf the binding branch has depth zero. The resulting commitment script is
+
+```text
+6a24444d4231488c9df05a6c8fce5b38d126f815ef547a9d378c497c5512e00558bdb96f5e9a
+```
+
+This example tests byte encoding only. It does not demonstrate key ownership.
+
+## Proof and signing order
+
+1. **Build the proof.** After the block branch, append one binding branch per distinct serialized public key in order of first appearance in the inputs. Repeated keys share a branch. Omit record counts and input indices.
+2. **Sign with SHRINCS.** The proposed message uses the tag `DogePQ/DMB2/Authorize`. It covers the chain’s genesis hash, transaction version, locktime, ordered inputs (outpoint, amount, previous scriptPubKey and sequence), ordered payment outputs, and `"DMS2" || PQKey || proof`. Lists use CompactSize counts. Variable-length fields carry length prefixes. The message excludes the scriptSigs and the SHRINCS signature itself.
+3. **Sign the legacy inputs.** Insert the SHRINCS signature into the first input’s witness, then sign each legacy input with ECDSA using `SIGHASH_ALL`. Changing the fee or a destination requires repeating both signing steps.
+
+## Worked example
+
+Suppose the candidate chain has P2MR active at height 100, DMB active at 200 and DELAY = 10. These are illustrative regtest values. A publisher includes the commitment at height 195. An ordinary spend is still valid at 199. At 200 an ordinary P2PKH spend fails and the commitment is too young. At 205 it first satisfies the delay. For inputs with public keys [Alice, Bob, Alice], the witness contains two binding branches, Alice’s followed by Bob’s, and one SHRINCS signature. Each of the three inputs still needs its own legacy signature.
+
+## Additional node checks
+
+From `H_D` onward, any non-coinbase transaction spending at least one output that matches the exact P2PKH template must follow the format above. Every input must spend an exact P2PKH output as defined by the first DIP. Require exactly two pushes in each scriptSig, the legacy signature with hash type ALL and the serialized public key. This rules out mixed-input transactions involving P2PKH and ordinary P2PKH spends by older wallets. Activation requires a community decision. All existing validation rules remain in force.
+
+1. Check encoding and budgets. Parse Tx_C completely, require more than 64 bytes and verify that the indexed output is exactly the commitment script above. Require position < 2^depth. Fold SHA256d(Tx_C) with the block siblings using SHA256d and the position bits, least significant first. Match the Merkle root of the ancestor at h on the candidate parent’s chain. Require H ≥ h and H − h ≥ DELAY for candidate height H.
+2. Compute the policy B root from `PQKey`. For each distinct `pk`, verify that the binding branch leads to the same commitment root `M`.
+3. Verify the SHRINCS signature. Reject missing or trailing data. Charge the verification cost against both transaction and block budgets.
+
+## Soft-fork condition
+
+For a fixed parent and network parameters, evaluate the first DIP in full before imposing any DMB restriction. For each non-coinbase transaction, let C mean that at least one spent output matches P2PKH. Then the later rule is
+
+```text
+valid_after = valid_before AND
+              (NOT C OR (all_inputs_P2PKH AND reserved_item_present
+                         AND legacy_form_valid AND anchor_and_bindings_valid
+                         AND signature_valid AND within_DMB_limits))
+```
+
+Keep all pre-existing block checks and cost limits. Any new cost charge can only restrict acceptance. A proof-free ordinary P2PKH payment is a concrete example accepted before enforcement and rejected afterwards. This subset argument applies to nodes implementing the first DIP’s reservation. The unmodified SegWit prototype lacks it.
+
+## Backward compatibility and relay
+
+A node enforcing only the prerequisite DIP accepts every DMB witness as a bounded, opaque item. DMB narrows that set by requiring a valid proof. Nodes predating both DIPs see stripped blocks and check legacy signatures. A deployment of standard [BIP 141](https://bips.dev/141/) without the reservation would reject this carrier.
+
+At enforcement, DMB-aware peers may relay valid proofs subject to fee and resource limits. First-DIP-only peers may decline relay even when they accept the block. Miners need a path to upgraded peers. ECDSA does not sign witness data. SHRINCS binds the proof to the payment. Validation caches must account for the witness and branch context.
+
+## One stateful authorization per batch
+
+### Security objective
+
+A holder may want to publish a commitment before selecting a new custodian or completing a recovery test. Under [proposal #14](https://github.com/dogecoin/dips/pull/14/files), an eligible claim fixes the destination. Under DMB the holder commits to a **migration key** and later approves an exact payment. An offline signer can verify the recovered destination and the actual fee before authorizing the sweep, provided it has authenticated previous outputs. The publisher needs only the commitment root.
+
+Three distinct mechanisms contribute to this design.
+
+| Mechanism | Benefit | Limit |
+|---|---|---|
+| Header proof and mature binding | Nodes verify the supplied proof against existing ancestors. They do not maintain a first-claim registry or a disclosure history. | Wallets retain proof data. Another mature binding can coexist. |
+| Full-transaction authorization | The signer approves a specific set of inputs, payment scripts, amounts and fee. Nodes need no claim-specific destination matching or fee allowance formula. | Other signature schemes could authorize the same message. The signer must check amounts and outputs. |
+| SHRINCS with one stateful position per batch | A signer can permanently close the stateful path after one reservation and still authorize recovery with the same public key. No new commitment or delay is needed solely to change signing mode. | The signer must protect the reservation against rollback. The stateless path remains usable by whoever controls the key. |
+
+### Wallet policy
+
+This profile changes no consensus fields. A SHRINCS public key supports many signatures. The single-use object is the stateful signing position. A node cannot infer from the blockchain whether a signer previously used that position offline.
+
+1. **Prepare a batch.** Assign a fresh, independently controlled migration key to one intended sweep. Bind only that batch’s legacy keys to it. Never use the migration key for destination custody or ordinary payments. Check that the signer can recover the migration key and that the destination wallet independently reproduces the intended address. One key per batch limits the scope of an isolated migration-key compromise. A shared compromised seed or signing device defeats that isolation.
+2. **Check recovery capacity before disclosure.** Verify the anchor, actual input amounts, full output list, fee, and the remaining confirmation window. Allow room and fees for a stateless replacement. If this fails, restructure the batch before revealing public keys. Keep each legacy key’s full balance together wherever possible.
+3. **Reserve before signing.** Use position zero only for a provably fresh key. All devices must share one atomic, durable, rollback-resistant record bound to that key. Transition from AVAILABLE to CLOSED before the signer runs. Only the successful caller may use position zero, once. If freshness or storage integrity is uncertain, disable future stateful signing for that key and use stateless signing with a verified key or stop. Stateless fallback does not repair prior position reuse or key compromise. Restoring an old backup must never recreate AVAILABLE.
+4. **Handle retries.** Cache the signed transaction securely. Rebroadcast identical bytes without signing again. After a crash, cancellation, changed fee, changed output or changed proof, keep the reservation closed. For a new authorization, verify the complete payment again and sign statelessly. Recreate the legacy signatures when their signed transaction changes.
+5. **Retire the batch.** After the wallet’s confirmation policy is satisfied, mark the batch complete and stop receiving at the legacy addresses. Keep recovery material available through the wallet’s reorganization policy. A reorganization never resets a signing position. If the anchor disappears, rebuild the proof and recheck maturity.
+
+The two states describe a logical decision per key. Implementations still need authenticated storage, key identity, crash consistency and coordination across devices. Wallets without those facilities should use stateless signing from the outset. See the [SHRINCS state-management guidance](https://github.com/SHRINCS/shrincs-bip/blob/main/docs/state.md).
+
+### Example and safety boundary
+
+A wallet commits to a dedicated migration key before choosing between two custodians. It later verifies custodian B’s address and signs a sweep to B. Changing the destination or increasing the fee invalidates that authorization for the modified payment. If the wallet needs a new fee, it can sign a new digest statelessly under the same mature binding. The commitment and key remain unchanged.
+
+**A replacement cannot revoke the original signature.** Both conflicting transactions may be individually valid. Ordinary UTXO rules prevent both from confirming on the same chain when they share an input. Relay and mining of a replacement depend on policy. The wallet must assume any previously released transaction can still confirm. A retry cannot restart the disclosure window.
+
+This policy does not enforce a single lifetime spend per key, prove key erasure, prevent censorship or protect later deposits. Enforcing a global used-position registry would add consensus state and still miss signatures that never reached the chain. DMB does not introduce such a registry.
+
+## Stateful signature savings
+
+The same public key and transaction format support both SHRINCS modes. The first signature byte determines the signature length and verification path. No separate DMB flag is needed.
+
+| Prototype indicator | Signature | DMS2 payload with an 860-byte proof |
+|---|---:|---:|
+| 254 · stateful, depth 1 | 548 B | 1,460 B |
+| 253 · stateful, depth 2 | 564 B | 1,476 B |
+| 255 · stateless | 5,777 B | 6,689 B |
+
+The example covers one address. Its proof contains a 12-byte anchor, a 142-byte length-prefixed transaction, a 385-byte block branch and a 321-byte binding branch. The table counts only the witness item contents. The depth-1 signature saves 5,229 bytes compared with the stateless signature. A single stateful signature covers all inputs in the migration transaction and consumes one signing position. Signature order alone does not determine depth.
+
+For one input, the marker, flag, item count and item length add six bytes. The three examples add 1,466, 1,482 and 6,695 weight units respectively (367, 371 and 1,674 additional vB at ordinary weight pricing). Each further empty witness adds one byte. These are serialization measurements with synthetic payloads. PQ verification budgets and fees remain open.
+
+For a complete witness item capped at 8,192 bytes, stateless recovery leaves **2,363 bytes for the proof** after subtracting the four-byte prefix, 48-byte key and 5,777-byte signature. With a 539-byte fixed proof and 321 bytes per distinct key, plan for at most five distinct keys if the same batch must fit both modes. A depth-1 signature alone would fit 21. Multiple UTXOs for one key share a branch.
+
+## Comparison with proposal #14 and limitations
+
+This table compares the [published proposal #14 diff](https://github.com/dogecoin/dips/pull/14/files) with DMB. The [PR history](https://github.com/dogecoin/dips/pull/14) records later changes to disclosure timing. The comparison leaves that precise cutoff open.
+
+| Question | Proposal #14 | DMB |
+|---|---|---|
+| Which outputs are covered? | P2PKH and P2SH, subject to disclosure rules and exemptions. | Exact P2PKH only. After activation, a transaction spending any P2PKH output must use P2PKH inputs exclusively. |
+| What goes on chain first? | One 80-byte claim payload per key or redeem script, in an 83-byte script. | A 36-byte payload in a 38-byte script can commit to a batch of keys. A separate funding source is still needed. |
+| What must nodes remember? | Claim order and on-chain disclosures, with reorganization handling. | Existing headers and spent outputs suffice. Wallets retain the commitment transaction and Merkle branches. |
+| How is authorization selected? | The first eligible claim determines the destination. | The spender proves a mature binding and supplies a SHRINCS signature. Multiple bindings can coexist. |
+| When are payments and fees set? | The claim fixes the destination. Consensus limits the fee allowance. | The wallet chooses both at spend time. Changing either requires fresh signatures. |
+| Can a holder change custodians after committing? | A qualifying claim continues to direct funds to its committed script. | Select a verified destination at signing time. An already signed payment cannot be revoked. |
+| What state must a signer protect? | The claim rule adds no stateful PQ signer. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
+| How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | With the verified migration key and a valid proof, sign statelessly under the same root. Recheck size and fees. |
+| What does a spend cost? | No additional PQ signature or opening proof under the claim rule. | One PQ signature and a proof per batch. The entire witness item must fit in 8,192 bytes. |
+| What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | Once the key is public, a competing binding can mature after DELAY. Confirmation before that point is not guaranteed. |
+| Are later deposits protected? | The qualifying claim continues to direct payments for that key or script. | No lasting protection after disclosure. Sweep the balance and retire the address. |
+| What if a key was already public? | Disclosure rules can exclude the output from rescue. | No secrecy advantage remains. The mandatory spending rule still applies. |
+| What if a key leaked privately? | Someone with that knowledge might obtain the first eligible claim. | No exclusive first claim, but a rival may already have a mature binding. |
+| Deployment dependency | A separate claim rule with its own indexing requirements. | Requires the first DIP’s P2PKH witness reservation and a second activation decision. |
+| Validation evidence | The proposal references a regtest implementation. | Local serialization and signature fixtures only. Mixed-node activation remains untested. |
+
+## Implementation and acceptance tests
+
+Neither reviewed revision enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Freeze DELAY, verification budgets, digest encoding and signature vectors before deployment.
+
+Wallet tests must cover concurrent reservation attempts, failure between reservation and signing, stale backups, stateless recovery under the original commitment, different migration and custody keys, a modified destination, a changed fee and both sides of the 2,363-byte recovery bound. Check that the original authorization remains valid for its original digest after a replacement.
+
+Test the block immediately before and at each activation. Cover an absent proof, a malformed reserved item, a valid proof at DELAY − 1 and DELAY, wrong anchors, missing keys, extra siblings, altered outputs, repeated keys, mixed inputs and the 8,192-byte boundary. Test a reorganization removing the anchor and one crossing each deployment. Compare chain tips and UTXO sets across legacy, P2MR-only and DMB nodes.
+
+## Related work
+
+[DropKick](https://conduition.io/bitcoin/dropkick/) describes header-anchored commitments, batching and delayed disclosure. DMB applies those ideas to Dogecoin’s reserved witness field and policy B commitment.

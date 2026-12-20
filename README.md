@@ -1,6 +1,15 @@
 Dogecoin Standards Documents
 ============================
 
+## Migration proposals for review
+
+These two unnumbered drafts describe separate activation decisions.
+
+1. [Post-AI and post-quantum migration for Dogecoin](DIP-P2MR.md) introduces SegWit, four P2MR policies and the optional witness reservation.
+2. [Doge Migration Bind](DIP-DMB.md) uses that reservation for a later P2PKH migration rule.
+
+## Upstream document conventions
+
 This repository contains three types of files:
 
 * BIPs: Bitcoin Improvement Proposals
