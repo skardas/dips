@@ -26,10 +26,28 @@ Let `H_P` denote activation of the prerequisite DIP and `H_D` the first block en
 - **Enforcement.** From `H_D`, determine coverage from the spent outputs even when witness data is absent. An empty or malformed proof fails for every covered spend. P2MR spends under A, B, C and D continue under the first DIP.
 - **Reorganizations.** Evaluate both deployments and the anchor against the candidate branch. On a tip change, recheck affected mempool transactions for the next block. Remove invalid spends and their descendants.
 
+## Commitment delay
+
+`DELAY` is a consensus parameter measured in blocks. The proposed values apply to every batch size and both SHRINCS signing modes.
+
+| Network | DELAY (blocks) | Rationale |
+|---|---:|---|
+| Mainnet | 1,440 | About one day at Dogecoin’s [60-second target spacing](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L90) |
+| Testnet | 144 | About 2 hours 24 minutes at target spacing for public integration tests |
+| Regtest | 10 | Short, reproducible maturity and reorganization tests |
+
+For a commitment included at height `h`, the first eligible DMB block is `max(H_D, h + DELAY)`. Use the candidate chain’s heights, never elapsed time. For mempool admission, evaluate the next block at `tip + 1`. Commitments may be published after enforcement and do not expire. A wallet can prepare in advance and broadcast as soon as the next block is eligible. A stateless retry using the same mature anchor requires no additional wait.
+
+**Security rationale.** Waiting before disclosure buries the commitment under more blocks. The same delay also gives the owner time to confirm before a competing binding published after disclosure can mature. For a one-time migration, one day allows time to detect stalled propagation, adjust fees and rebroadcast. A shorter wait reduces that margin. A longer wait also delays users who have not prepared in advance. The mainnet value is a design choice pending measurements of inclusion delays and merge-mined reorganizations.
+
+**Mainnet example.** Assume enforcement is active and a commitment confirms at height 100,000. Its sweep first qualifies at 101,440. If the key stays private until broadcast just before that block and a competing commitment lands in 101,440, the competing sweep first qualifies at 102,880. The owner can confirm in any of the 1,440 intervening block opportunities, starting at 101,440. A fee bump does not restart this window.
+
+Earlier disclosure or a pre-existing competing binding can shorten or eliminate that window. Recheck the anchor and maturity after a reorganization. No finite delay guarantees inclusion, finality or priority during sustained censorship. The [relay preference](#older-commitment-preference) cannot force a miner to include the owner’s sweep.
+
 ## Two transactions
 
 1. **Commit.** The wallet generates a dedicated SHRINCS key pair for the batch. It binds each legacy public key to the same single-leaf P2MR policy B root. The wallet selects a confirmed P2PKH output from the intended sweep, reserves it locally and binds its outpoint and creation height to the Merkle root `M`. A publisher records the resulting digest `B` in a 38-byte script, `OP_RETURN PUSH36 "DMBU" <B>`. The publisher must leave the selected output unspent. The commitment transaction must draw on a separate funding source that does not reveal any of the public keys being migrated. The publisher needs no access to the wallet’s signing keys.
-2. **Migrate.** Once the commitment reaches a depth of `DELAY` blocks, the wallet chooses the destinations and fee. It must spend the selected output as `vin[0]`. It must spend at least one coin for every committed key and may include more coins under those same keys. The legacy inputs fund the fee.
+2. **Migrate.** Once the next block meets the [activation and maturity conditions](#commitment-delay), the wallet chooses the destinations and fee. It must spend the selected output as `vin[0]`. It must spend at least one coin for every committed key and may include more coins under those same keys. The legacy inputs fund the fee.
 
 ```text
 vin[0..n)    P2PKH    scriptSig = <ECDSA_ALL> <pk>
@@ -104,7 +122,7 @@ These synthetic byte strings test serialization only. They need not encode valid
 
 ## Worked example
 
-Suppose the candidate chain has P2MR active at height 100, DMB active at 200 and DELAY = 10. These are illustrative regtest values. The wallet selects Alice’s output from height 150 as the required first input. A publisher includes the commitment at height 195. An ordinary spend is still valid at 199. At 200 an ordinary P2PKH spend fails and the commitment is too young. At 205 it first satisfies the delay. For inputs with keys [Alice, Bob, Alice], the wallet commits to two distinct keys. The node computes two leaves and one branch from the inputs. The witness carries the block proof and one SHRINCS signature. All three inputs require legacy signatures. Omitting Bob fails even with a fresh authorization. Omitting Alice’s second coin can pass if the payment is signed again. Putting that coin first fails the outpoint check.
+Suppose the candidate chain has P2MR active at height 100, DMB active at 200 and DELAY = 10. The activation heights are illustrative. The delay is the regtest parameter. The wallet selects Alice’s output from height 150 as the required first input. A publisher includes the commitment at height 195. An ordinary spend is still valid at 199. At 200 an ordinary P2PKH spend fails and the commitment is too young. At 205 it first satisfies the delay. For inputs with keys [Alice, Bob, Alice], the wallet commits to two distinct keys. The node computes two leaves and one branch from the inputs. The witness carries the block proof and one SHRINCS signature. All three inputs require legacy signatures. Omitting Bob fails even with a fresh authorization. Omitting Alice’s second coin can pass if the payment is signed again. Putting that coin first fails the outpoint check.
 
 ## Additional node checks
 
@@ -205,7 +223,7 @@ Stateless recovery leaves **2,363 bytes for the proof** within the 8,192-byte it
 
 **Assessment.** DMB simplifies persistent node state and lets the owner approve the final payment. Proposal #14 provides stronger continuity for an eligible claim during a long confirmation delay and for later deposits. DMB shifts work to the wallet and requires post-quantum signature verification for each sweep. Neither design is simpler or safer in every respect.
 
-The qualitative comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/blob/36c7f5f2f99c7198ab2f7d65f600d574be646ca7/dip-xanimo-pqrescue.mediawiki) ([PR discussion](https://github.com/dogecoin/dips/pull/14)). Both are drafts. The benefits of a fixed destination depend on the owner having an eligible claim.
+The qualitative comparison uses [proposal #14 at ec8cfeb](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki) ([PR discussion](https://github.com/dogecoin/dips/pull/14)). Both are drafts. The benefits of a fixed destination depend on the owner having an eligible claim.
 
 | Question | Proposal #14 | DMB |
 |---|---|---|
@@ -222,6 +240,8 @@ The qualitative comparison uses [proposal #14 at 36c7f5f](https://github.com/dog
 | What state must a signer protect? | No additional rescue signature or stateful signing position is required. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
 | How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | Stateless retries require the verified migration key, every committed legacy key, a valid proof and the same unspent first coin. Recheck size and fees. |
 | What does signature verification cost? | The sweep adds no PQ check. Separately funded claims add funding signatures per publication. | Each sweep adds one SHRINCS check. A shared commitment can reduce funding checks across keys. See [the 16-address example](#signature-verification-overhead). |
+| How long must the owner wait? | At least N blocks after the claim. The draft leaves N open. | [1,440 blocks on mainnet, 144 on testnet and 10 on regtest](#commitment-delay). An already mature commitment needs no further delay at enforcement. |
+| What does the delay protect? | The [depth rationale](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki#L88) focuses on reorganizations that could displace an earlier eligible claim. | Depth protects the anchor against shallow reorganizations and buys time for confirmation after disclosure. Even on a stable chain, a later binding can mature. |
 | Who enforces priority? | Consensus checks the spend against the first eligible claim for the key or script, independently of local relay history. | [Optional relay policy](#older-commitment-preference) protects an earlier binding already in a node’s mempool. Consensus gives neither binding priority. |
 | What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | After disclosure a competing binding can mature after DELAY. A miner can confirm it even if other nodes prefer the earlier sweep. |
 | Are later deposits protected? | The qualifying claim continues to direct payments for that key or script. | No lasting protection after disclosure. Sweep the balance and retire the address. |
@@ -310,7 +330,7 @@ Ordinary double-spend checks already prevent two transactions from consuming the
 
 ## Implementation and acceptance tests
 
-Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Freeze DELAY, verification budgets, digest encoding and signature vectors before deployment.
+Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Review the proposed network delays against measured inclusion and reorganization scenarios before deployment. Freeze verification budgets, digest encoding and signature vectors before deployment.
 
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 
@@ -320,7 +340,9 @@ Relay tests must cover both arrival orders, a higher-fee later binding, equal he
 
 Wallet tests must cover concurrent reservation attempts, failure between reservation and signing, stale backups, stateless recovery under the original commitment, different migration and custody keys, a modified destination, a changed fee and both sides of the 2,363-byte recovery bound. Check that the original authorization remains valid for its original digest after a replacement.
 
-Test the block immediately before and at each activation. Cover an absent proof, a malformed reserved item, a valid proof at DELAY − 1 and DELAY, wrong anchors, missing keys, extra siblings, altered outputs, repeated keys, mixed inputs and the 8,192-byte boundary. Test a reorganization removing the anchor and one crossing each deployment. Compare chain tips and UTXO sets across legacy, P2MR-only and DMB nodes.
+For each network, test rejection at `h + DELAY − 1` and eligibility at `h + DELAY` with enforcement already active. Check next-block mempool admission, a commitment mature before enforcement, a rival publication at first disclosure and a stateless retry under the same anchor. Re-mine the commitment at a later height and verify that maturity moves with it.
+
+Test the block immediately before and at each activation. Cover an absent proof, a malformed reserved item, wrong anchors, missing keys, extra siblings, altered outputs, repeated keys, mixed inputs and the 8,192-byte boundary. Test a reorganization removing the anchor and one crossing each deployment. Compare chain tips and UTXO sets across legacy, P2MR-only and DMB nodes.
 
 ## Related work
 
