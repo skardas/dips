@@ -135,6 +135,20 @@ A node enforcing only the prerequisite DIP accepts every DMB witness as a bounde
 
 At enforcement, DMB-aware peers may relay valid proofs subject to fee and resource limits. First-DIP-only peers may decline relay even when they accept the block. Miners need a path to upgraded peers. ECDSA does not sign witness data. SHRINCS binds the proof to the payment. Validation caches must account for the witness and branch context.
 
+### Older commitment preference
+
+**Optional relay policy only.** After enforcement, a DMB-aware node may protect a valid sweep already in its mempool from replacement by a competing sweep anchored later. This preference provides **no consensus guarantee**. Block validation must ignore local mempool contents and arrival order. Miners may include either otherwise valid spend.
+
+A node adopting this policy applies one additional replacement check.
+
+1. Identify every directly conflicting DMB sweep in the mempool. Sharing any input outpoint is sufficient, even when the two batches have different first coins. Compare only verified openings valid for the next block on the same chain tip. A published digest alone establishes no preference.
+2. For each conflict with a different binding digest `B`, compare the publication heights `h` proven by the two block branches. If any resident sweep has a strictly lower height than the candidate, decline the replacement and do not relay the candidate, even at a higher fee.
+3. Otherwise apply ordinary replacement policy. An earlier anchor arriving second does not bypass signaling, fee, descendant or resource checks. Equal heights and retries under the same digest, including stateless fee bumps, receive ordinary treatment.
+
+On a tip change, recheck anchor inclusion, maturity and input availability before applying the preference. Remove invalid entries under the usual reorganization rules. The preference ends when a sweep leaves the mempool. It requires no persistent claim index, extra witness bytes or commitment deadline.
+
+**Example.** Two valid sweeps spend the same coin using different bindings at heights 180 and 211. A node holding the height-180 sweep declines a replacement anchored at 211. A node that saw only the height-211 sweep may relay it. Both nodes must accept an otherwise valid block containing the latter sweep, even if the earlier one was waiting locally.
+
 ## One stateful authorization per batch
 
 ### Security objective
@@ -208,7 +222,8 @@ The qualitative comparison uses [proposal #14 at 36c7f5f](https://github.com/dog
 | What state must a signer protect? | No additional rescue signature or stateful signing position is required. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
 | How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | Stateless retries require the verified migration key, every committed legacy key, a valid proof and the same unspent first coin. Recheck size and fees. |
 | What does signature verification cost? | The sweep adds no PQ check. Separately funded claims add funding signatures per publication. | Each sweep adds one SHRINCS check. A shared commitment can reduce funding checks across keys. See [the 16-address example](#signature-verification-overhead). |
-| What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | Once the key is public, a competing binding can mature after DELAY. Confirmation before that point is not guaranteed. |
+| Who enforces priority? | Consensus checks the spend against the first eligible claim for the key or script, independently of local relay history. | [Optional relay policy](#older-commitment-preference) protects an earlier binding already in a node’s mempool. Consensus gives neither binding priority. |
+| What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | After disclosure a competing binding can mature after DELAY. A miner can confirm it even if other nodes prefer the earlier sweep. |
 | Are later deposits protected? | The qualifying claim continues to direct payments for that key or script. | No lasting protection after disclosure. Sweep the balance and retire the address. |
 | What if a key was already public? | Disclosure rules can exclude the output from rescue. | No secrecy advantage remains. The mandatory spending rule still applies. |
 | What if a key leaked privately? | Someone with that knowledge might obtain the first eligible claim. | No exclusive first claim, but a rival may already have a mature binding. |
@@ -300,6 +315,8 @@ Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enfor
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 
 Test identical roots for input permutations with the first coin fixed and for repeated keys. Compare roots separately from signature validation. Test odd widths, a single leaf, different encodings of the same point, missing and extra distinct keys, and an omitted non-first coin under a repeated key. Reject inserted membership paths and trailing bytes. Verify that both 16-key signing modes fit the same reservation.
+
+Relay tests must cover both arrival orders, a higher-fee later binding, equal heights, same-digest stateless retries, and a candidate conflicting with several batches through non-first inputs. Test eviction, restart and a reorganization invalidating the older anchor. With the preference enabled and disabled, verify identical block acceptance and UTXO sets when the later binding confirms first.
 
 Wallet tests must cover concurrent reservation attempts, failure between reservation and signing, stale backups, stateless recovery under the original commitment, different migration and custody keys, a modified destination, a changed fee and both sides of the 2,363-byte recovery bound. Check that the original authorization remains valid for its original digest after a replacement.
 
