@@ -165,6 +165,8 @@ From `H_D` onward, any non-coinbase transaction spending at least one output tha
 
 DMB uses the [P2MR shared verification budget](DIP-P2MR.md#shared-verification-budget). A legacy P2PKH signature uses the original SIGHASH_ALL serialization even though the SHRINCS authorization travels in witness. Each input causes the legacy transaction data to be hashed again. An allowance based only on the number of SHRINCS checks would miss this work.
 
+Native P2MR spends in the same block consume 2,650 units per P-521 verification and 350 per Falcon-padded-1024 verification. Policy D adds the SHRINCS charge for a total of 550 stateful or 1,100 stateless units per input. A DMB sweep uses only SHRINCS for its migration authorization. Creating a P2MR output incurs no native signature charge. The destination policy is verified when that output is spent.
+
 Let `n` count **all inputs**, including repeated keys. Let `O` be the byte length of the serialized output vector, including its CompactSize count, every amount, every script length prefix and every script. Let `L` be the number of bytes in the first hash pass for one legacy signature. Compute once per sweep using checked 64-bit integer arithmetic.
 
 ```text
@@ -432,6 +434,16 @@ Each column reports a median over nine rounds after warm-up. Combined times use 
 |---|---:|---:|---:|---:|---:|
 | 13 × 512 | 6,656 | 3,964,740 | 282,152 | 728.4 | 719.4–738.5 |
 | 10 × 663 | 6,630 | 3,945,230 | 360,020 | 863.8 | 855.7–876.0 |
+
+**Mixed block examples.** Combine the measured sweep weights with the [single-input P2MR fixtures](DIP-P2MR.md#verification-benchmarks). These are accounting examples only. The timings above cover the sweeps alone.
+
+| Stateful sweeps | Additional native transactions | Combined WU | Combined units |
+|---|---|---:|---:|
+| 10 × 663 | 15 × A | 3,954,545 | 399,770 |
+| 10 × 663 | 12 × D, stateful depth 1 | 3,994,814 | 366,620 |
+| 13 × 512 | 3 × D, stateless | 3,992,823 | 285,452 |
+
+In the first row, one more A transaction raises the total to 402,420 units and exceeds the block budget. In the second row, another identical D transaction exceeds the example’s 3,996,000 WU allocation while leaving verification units available.
 
 **Scope.** The single-threaded harness used macOS arm64, Apple Clang 21 with `-O3`, Core `13ab626ec`, its bundled secp256k1 library and the SHRINCS verifier from `a932417e9`. It verified real legacy and SHRINCS signatures without signature caching, using an illustrative authorization encoding. It reconstructed the exact-set root and first-coin binding and verified a synthetic transaction Merkle branch. It did not run a DMB-enabled `ConnectBlock`, chainstate I/O, AuxPoW or parallel script scheduling. These measurements do not establish a worst-case block validation time.
 

@@ -110,14 +110,37 @@ The following proposed limits and SHRINCS charges come from prototype `a932417e9
 | Maximum per input | 16,000 |
 | Maximum per transaction | 40,000 |
 | Maximum per block, shared across both deployments | 400,000 |
+| One P-521 verification | 2,650 |
+| One Falcon-padded-1024 verification | 350 |
 | One stateful SHRINCS verification | 200 |
 | One stateless SHRINCS verification | 750 |
 
-For each native P2MR input, validate the encoding and sum the costs of every required signer. Select the SHRINCS charge from the validated indicator and length. Policy D adds the SHRINCS and Falcon charges. **Open before activation:** benchmark and fix the P-521 and Falcon charges, including the combined cost of policy D. An unspecified charge must never default to zero. These draft parameters are incomplete for deployment.
+For each native P2MR input, validate the encoding and sum the costs of every required signer. Select the SHRINCS charge from the validated indicator and length. Policy D requires both signatures. Charge **550 units** for stateful SHRINCS plus Falcon (200 + 350) or **1,100 units** for stateless SHRINCS plus Falcon (750 + 350). Apply no discount or separate policy D limit. Reject unknown suites. The charges are fixed across nodes and independent of measured execution time.
 
 Sum input costs within each transaction and transaction costs once per candidate block, starting from zero. Use checked 64-bit integer arithmetic. Reject malformed encodings, overflow or a total greater than the applicable limit. Equality is allowed. Charge the required work even on cache hits, independently of thread scheduling. Apply the same accounting in block validation and template construction. Check input and transaction limits for mempool admission.
 
 **Deployment boundary.** From `H_P`, the first DIP charges only native P2MR verifications. The reserved P2PKH witness remains opaque to first-DIP-only nodes. From `H_D`, DMB-aware nodes additionally charge each [DMB sweep](DIP-DMB.md#verification-budget) to the **same** transaction and block limits. DMB adds its legacy hashing charge at transaction scope. There is no separate 400,000-unit allowance for migration. The counter resets for each candidate block and adds no persistent state.
+
+### Verification benchmarks
+
+These measurements inform the proposed charges. The harness used Core `13ab626ec` for serialization and weight, prototype `a932417e9` for spend digests and SHRINCS, and verifier code from `f71a82701` with OpenSSL 3 and liboqs `f4b96220` for P-521 and Falcon-padded-1024. It ran single-threaded on macOS arm64 with Apple Clang 21 and `-O3`, without a signature cache.
+
+Each transaction has one input, one P2MR output and no annex. The signature columns report the median and 95th percentile of 301 ten-check batch averages after warm-up. For D, each check verifies **both** signatures over separate signer digests derived from the same spend. The loop includes transaction construction, witness checks, leaf and digest computation and signature verification. It reports the median of five passes over the stated input count.
+
+| Policy | SHRINCS mode | Units | WU | Signature median (µs) | Signature p95 (µs) | Inputs per loop | Loop (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| A | — | 2,650 | 621 | 474.9 | 504.5 | 150 | 75.5 |
+| B | Stateful, depth 1 | 200 | 1,020 | 50.1 | 56.5 | 2,000 | 117.8 |
+| B | Stateful, depth 255 | 200 | 5,091 | 99.8 | 109.8 | 784 | 84.6 |
+| B | Stateless | 750 | 6,249 | 313.8 | 339.7 | 533 | 175.8 |
+| C | — | 350 | 3,497 | 64.1 | 80.7 | 1,142 | 88.0 |
+| D | Stateful, depth 1 | 550 | 4,132 | 110.5 | 123.2 | 727 | 93.0 |
+| D | Stateful, depth 255 | 550 | 8,203 | 161.1 | 178.6 | 487 | 86.9 |
+| D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 | 363 | 133.8 |
+
+**Calibration.** The 200-unit depth-one SHRINCS reference took about 50 µs. At four units per microsecond, rounding the first run’s P-521 and Falcon p95 times up to multiples of 50 units gives 2,050 and 350. Retaining the earlier experimental charges as floors keeps P-521 at 2,650 and raises Falcon from 125 to 350. Depth 255 was measured in a second run with the same charges.
+
+**Scope.** Reserve 4,000 WU for block overhead. The loop count is the smaller of `3,996,000 div WU` and `400,000 div units`, rounded down. Weight limits the two depth-255 rows. Packing multiple inputs into a transaction can change these counts. The harness rotated through 32 A fixtures, eight C fixtures and one per B and D mode. It rejected each independently corrupted D signature, a missing Falcon signer and a changed payment. Repeated checks of signed fixtures establish neither block acceptance nor a worst-case time for `ConnectBlock`. Before activation, repeat on slower ARM and x86-64 systems with distinct spends, mixed [DMB workloads](DIP-DMB.md#verification-benchmarks) and late failures in an integrated validator.
 
 ### P2PKH witness reservation
 
