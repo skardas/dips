@@ -168,30 +168,54 @@ For a complete witness item capped at 8,192 bytes, stateless recovery leaves **2
 
 ## Comparison with proposal #14 and limitations
 
-This table compares the [published proposal #14 diff](https://github.com/dogecoin/dips/pull/14/files) with DMB. The [PR history](https://github.com/dogecoin/dips/pull/14) records later changes to disclosure timing. The comparison leaves that precise cutoff open.
+**Assessment.** DMB simplifies persistent node state and lets the owner approve the final payment. Proposal #14 provides stronger continuity for an eligible claim during a long confirmation delay and for later deposits. DMB shifts work to the wallet and requires post-quantum signature verification for each sweep. Neither design is simpler or safer in every respect.
+
+The comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/blob/36c7f5f2f99c7198ab2f7d65f600d574be646ca7/dip-xanimo-pqrescue.mediawiki) ([PR discussion](https://github.com/dogecoin/dips/pull/14)). Both are drafts. The benefits of a fixed destination depend on the owner having an eligible claim.
 
 | Question | Proposal #14 | DMB |
 |---|---|---|
 | Which outputs are covered? | P2PKH and P2SH, subject to disclosure rules and exemptions. | Exact P2PKH only. After activation, a transaction spending any P2PKH output must use P2PKH inputs exclusively. |
-| What goes on chain first? | One 80-byte claim payload per key or redeem script, in an 83-byte script. | A 36-byte payload in a 38-byte script can commit to a batch of keys. A separate funding source is still needed. |
+| What goes on chain first? | One 80-byte claim payload per key or redeem script, in an 83-byte script. | A 36-byte payload in a 38-byte script can commit to a batch of keys. The commitment must leave the required coin unspent. |
+| Who funds publication? | A separate source or publisher may be necessary to avoid disclosure or satisfy existing claim rules. | A separate source or publisher must avoid disclosing the batch keys. No pre-funded P2MR balance is needed. |
 | Can the same commitment authorize later sweeps? | An eligible claim continues to govern matching outputs. | One confirmed sweep consumes the required first coin. Independent sweeps need distinct commitments. |
 | What must nodes remember? | Claim order and on-chain disclosures, with reorganization handling. | Existing headers and spent outputs suffice. Wallets retain the commitment transaction and Merkle branches. |
 | How is authorization selected? | The first eligible claim determines the destination. | The spender proves a mature binding and supplies a SHRINCS signature. Multiple bindings can coexist. |
 | When are payments and fees set? | The claim fixes the destination. Consensus limits the fee allowance. | The wallet chooses both at spend time. Changing either requires fresh signatures. |
 | Can a holder change custodians after committing? | A qualifying claim continues to direct funds to its committed script. | Select a verified destination at signing time. An already signed payment cannot be revoked. |
-| What state must a signer protect? | The claim rule adds no stateful PQ signer. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
-| How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | With the verified migration key and a valid proof, sign statelessly under the same root. Recheck size and fees. |
+| What state must a signer protect? | No additional rescue signature or stateful signing position is required. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
+| How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | Stateless retries require the verified migration key, a valid proof and the same unspent first coin. Recheck size and fees. |
 | What does a spend cost? | No additional PQ signature or opening proof under the claim rule. | One PQ signature and a proof per batch. The entire witness item must fit in 8,192 bytes. |
 | What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | Once the key is public, a competing binding can mature after DELAY. Confirmation before that point is not guaranteed. |
 | Are later deposits protected? | The qualifying claim continues to direct payments for that key or script. | No lasting protection after disclosure. Sweep the balance and retire the address. |
 | What if a key was already public? | Disclosure rules can exclude the output from rescue. | No secrecy advantage remains. The mandatory spending rule still applies. |
 | What if a key leaked privately? | Someone with that knowledge might obtain the first eligible claim. | No exclusive first claim, but a rival may already have a mature binding. |
-| Deployment dependency | A separate claim rule with its own indexing requirements. | Requires the first DIP’s P2PKH witness reservation and a second activation decision. |
-| Validation evidence | The proposal references a regtest implementation. | Local serialization and signature fixtures only. Mixed-node activation remains untested. |
+| Deployment dependency | References #12 and needs claim and disclosure tracking. | Requires the first DIP’s P2PKH witness reservation and a second activation decision. |
+| Validation evidence | The authors describe regtest coverage including claims, disclosure, races and reorganizations. We did not rerun their suite. | Local serialization and signature fixtures only. Mixed-node activation remains untested. |
+
+**Disclosure timing in #14.** The claim-index section compares the claim height with the first indexed disclosure, including some non-spend pushes. The abstract and rationale distinguish prior publication from first spend and apply an N-block lead to the latter. For example, if a key appears in an unrelated push one block after the claim and N is greater than one, the two readings can disagree. The rationale and reported leak test preserve the earlier claim in this case. The table leaves this edge case unresolved. DMB avoids classifying disclosures, so its mandatory rule also burdens already exposed keys without restoring their secrecy.
+
+### What the UTXO binding changes
+
+Ordinary double-spend checks already prevent two transactions from consuming the same coin. The SHRINCS digest already prevents changing the signed input list without a fresh authorization. The extra rule forces **all valid openings of one commitment to share an input**, even when the signer creates a new authorization. Without this rule, two separately signed sweeps of disjoint coins under the same legacy key could rely on the same mature tree.
+
+| Scenario | Effect of binding the first coin |
+|---|---|
+| A sweep confirms | The commitment cannot authorize any further sweep on that history, including a newly signed spend of other coins. No spent-commitment database is needed. |
+| A commitment is copied or published again | The copy requires the same coin. Republishing the digest cannot restore eligibility after consumption. |
+| A fee adjustment is needed | Keep the same first coin and sign again. Only one conflict can confirm. The earlier signature remains valid for the earlier transaction. |
+| Only part of the batch is swept | The first coin is consumed even if the wallet omits other coins. The root proves membership, not completeness. Remaining coins need another eligible commitment. |
+| A wallet spends the first coin early or shares it between batches | Every commitment relying on that coin becomes unusable on the active chain. Wallets should reserve the coin against unrelated spends. |
+| The funding transaction is re-mined at another height | The old digest no longer matches. A fresh commitment and delay may be needed. A reorganization that merely undoes the sweep may instead restore the original coin. |
+| A different binding exists | An independent commitment using another coin can remain eligible. The rule gives no exclusivity to a key, signing position or destination. |
+| The owner is censored after disclosure | The original coin remains unspent. A rival binding may mature. The UTXO rule gives the owner no priority. |
+
+**Example.** Alice has two outputs worth 60 and 40 DOGE under the same public key. She binds the batch to the 60 DOGE output. A sweep spending only that output can pass every consensus check. The remaining 40 DOGE still exist, but Alice cannot reuse the commitment and the key is now public. Under #14, an eligible claim continues to govern both outputs. For DMB, inventory all outputs and check the size of a stateless retry before the first disclosure.
+
+**Engineering judgment.** Retain the binding when the desired policy is one confirmed sweep per commitment. Its marginal cost is one tagged hash over 72 bytes and a check of existing coin metadata. Its principal cost is the loss of flexibility in coin selection and recovery. The index savings come from header-based proofs, independently of this added rule. No matched end-to-end benchmark establishes lower total validation cost.
 
 ## Implementation and acceptance tests
 
-Neither reviewed revision enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Freeze DELAY, verification budgets, digest encoding and signature vectors before deployment.
+Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Freeze DELAY, verification budgets, digest encoding and signature vectors before deployment.
 
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 
