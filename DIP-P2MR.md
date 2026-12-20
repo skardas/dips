@@ -121,6 +121,14 @@ Sum input costs within each transaction and transaction costs once per candidate
 
 **Deployment boundary.** From `H_P`, the first DIP charges only native P2MR verifications. The reserved P2PKH witness remains opaque to first-DIP-only nodes. From `H_D`, DMB-aware nodes additionally charge each [DMB sweep](DIP-DMB.md#verification-budget) to the **same** transaction and block limits. DMB adds its legacy hashing charge at transaction scope. There is no separate 400,000-unit allowance for migration. The counter resets for each candidate block and adds no persistent state.
 
+### Block-wide budget precheck
+
+Before executing or queuing **any** transaction signature check for a candidate block, including legacy checks, verify that the entire block fits the active limits. Reject immediately on failure. The limits determine consensus validity. This ordering lets a validator reject an excess in the last transaction before spending CPU on earlier signatures.
+
+1. Start at zero. Skip the coinbase input and include its outputs in the temporary view under the usual maturity rules. Resolve spent outputs in transaction order from the parent UTXO view and a temporary record of outputs created and spent earlier in the block. Reject missing, forward or already spent inputs. Classify each spend by the actual previous script. Witness bytes alone cannot establish the spending policy.
+2. Check the framing and lengths needed to calculate costs. For P2MR, read the permitted clause list and signer encodings, including both D signers. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
+3. Reject a total above 400,000. If the pass succeeds, run all ordinary and activated checks against the same block and parent, including leaf commitments and signatures. Do not add the charges a second time. Discard temporary accounting on every exit. No persistent index is required.
+
 ### Verification benchmarks
 
 These measurements inform the proposed charges. The harness used Core `13ab626ec` for serialization and weight, prototype `a932417e9` for spend digests and SHRINCS, and verifier code from `f71a82701` with OpenSSL 3 and liboqs `f4b96220` for P-521 and Falcon-padded-1024. It ran single-threaded on macOS arm64 with Apple Clang 21 and `-O3`, without a signature cache.
@@ -141,6 +149,27 @@ Each transaction has one input, one P2MR output and no annex. The signature colu
 **Calibration.** The 200-unit depth-one SHRINCS reference took about 50 µs. At four units per microsecond, rounding the first run’s P-521 and Falcon p95 times up to multiples of 50 units gives 2,050 and 350. Retaining the earlier experimental charges as floors keeps P-521 at 2,650 and raises Falcon from 125 to 350. Depth 255 was measured in a second run with the same charges.
 
 **Scope.** Reserve 4,000 WU for block overhead. The loop count is the smaller of `3,996,000 div WU` and `400,000 div units`, rounded down. Weight limits the two depth-255 rows. Packing multiple inputs into a transaction can change these counts. The harness rotated through 32 A fixtures, eight C fixtures and one per B and D mode. It rejected each independently corrupted D signature, a missing Falcon signer and a changed payment. Repeated checks of signed fixtures establish neither block acceptance nor a worst-case time for `ConnectBlock`. Before activation, repeat on slower ARM and x86-64 systems with distinct spends, mixed [DMB workloads](DIP-DMB.md#verification-benchmarks) and late failures in an integrated validator.
+
+### ConnectBlock benchmarks
+
+**Baseline before the block-wide precheck.** An experimental regtest build of Core `13ab626ec` checked the running budget one transaction at a time. It called `ConnectBlock` with `fJustCheck=false`, including script verification, UTXO cache updates and undo writes for accepted blocks. Each row reports seven serial runs after one warm-up on macOS arm64 with Apple Clang 21 and `-O3`. The separate `ContextualCheckBlock` call, including witness commitment and weight checks, took a median of 3.1–3.3 ms across profiles and is excluded below.
+
+Each product counts stateful DMB sweeps × distinct legacy inputs per sweep. D denotes a separate single-input policy D spend. Its mode refers to SHRINCS. Both modes also require Falcon. Weights include 940 WU of measured block and coinbase overhead.
+
+| Workload | Block WU | Required units | Result | Median (ms) | Range (ms) |
+|---|---:|---:|---|---:|---:|
+| 13 × 512 | 3,965,680 | 282,152 | Accept | 722.82 | 720.43–772.98 |
+| 13 × 512 + 3 stateless D | 3,993,763 | 285,452 | Accept | 723.84 | 722.84–758.74 |
+| 4 × 512 + 7 × 663 + 1 stateful D + 1 stateless D | 3,996,014 | 340,480 | Accept | 820.84 | 816.10–826.28 |
+| 10 × 663 | 3,946,170 | 360,020 | Accept | 854.10 | 847.75–891.59 |
+| 10 × 663 + 13 stateful D | 3,999,886 | 367,170 | Accept | 857.86 | 851.46–862.37 |
+| Same, invalid final Falcon signature | 3,999,886 | 367,170 | Reject | 854.91 | 845.29–882.45 |
+| 10 × 611 + 1 stateful D | 3,967,022 | 399,700 | Accept | 901.80 | 894.69–912.95 |
+| 10 × 611 + 2 stateful D | 3,971,154 | 400,250 | Reject | 899.17 | 893.30–1020.81 |
+
+The 611-input sweeps each have 190 outputs. Each costs 39,915 units. Adding the second D spend would raise the total from 399,700 to 400,250. The running counter stopped at 399,700 after most signatures had already been checked. The proposed precheck must reject that block before the first signature check. The invalid Falcon case fits the budget and still requires cryptographic validation.
+
+These are fixture-specific measurements with synthetic ancestors, an in-memory parent UTXO view and distinct signed inputs within each block. The highest valid median was **901.80 ms**. The experiment establishes no worst-case time bound or precheck speedup. Repeat with the precheck enabled, cold storage and parallel workers before activation.
 
 ### P2PKH witness reservation
 
@@ -168,7 +197,7 @@ Default to stateless SHRINCS. A stateful signer must reserve each position durab
 
 This is an unimplemented discussion draft. The prototype at `a932417e9` lacks the reservation and the four-policy restriction. Its existing witness version 2 rules alone are insufficient. Its mainnet-independent test features must not implicitly activate unrelated legacy script or finality changes. Preserve existing finality checks and explicitly specify any additional restrictions. A fixture must pass with an unmodified build of the eventual first-DIP release before scheduling DMB. Freeze suite identifiers, verifier revisions, byte-level digest vectors, cost limits and the deployment mechanism before activation. Test all four policies, missing D signatures, changed outputs, malformed keys, unknown clauses and extra siblings. Test the reservation at 3, 4, 8,192 and 8,193 bytes and on the wrong input. Exercise stripped and full peers, AuxPoW, compact blocks, pruning and reorganization across activation.
 
-Test exact limits and one unit above each limit, checked additions, mixed signature modes and both policy D signers. Repeat with warm and cold caches. For later DMB integration, test a block whose native and migration subtotals each fit but whose combined total exceeds the limit. Verify that first-DIP-only nodes still treat the reservation as opaque.
+Test exact limits and one unit above each limit, checked additions, mixed signature modes and both policy D signers. Repeat with warm and cold caches. Instrument queue submissions and verifier calls. Both counts must be zero when the final transaction exceeds the block limit. Test an earlier same-block output, a forward reference and a duplicate spend. At exactly 400,000 units, require full verification and reject a bad final signature. For later DMB integration, test a block whose native and migration subtotals each fit but whose combined total exceeds the limit. Verify that first-DIP-only nodes still treat the reservation as opaque.
 
 ## References
 

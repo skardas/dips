@@ -183,6 +183,14 @@ Here `div` is integer division rounded down. Version and locktime use eight byte
 
 The proposed 512-byte unit caps aggregate DMB first-pass hashing at 20,480,000 bytes per transaction and 204,800,000 bytes per block. Actual headroom is smaller after signature charges. The proposal relies on the existing proof and weight bounds for anchor processing and key sorting, with no separate tree counter. Benchmark those assumptions and mixed native workloads before activation. These units do not predict elapsed time.
 
+### Block-wide budget precheck
+
+From `H_D`, include DMB in the [P2MR block-wide pass](DIP-P2MR.md#block-wide-budget-precheck) before executing or queuing any transaction signature checks, including legacy ECDSA. Use the parent UTXO view and earlier transactions in block order to identify exact P2PKH inputs. Reject mixed-input sweeps, missing or already spent coins, and newly created exact P2PKH outputs, including coinbase outputs.
+
+For each sweep, validate the reserved witness framing and parse the bounded proof fields far enough to locate the signature unambiguously. Check the SHRINCS indicator and exact length. Compute `Q`, `L` and `DMB_cost` as above. Enforce all three limits in the same pass as native spends. Stop on malformed framing, overflow or excess. Before `H_D`, the reservation remains opaque beyond the first DIP’s framing rules.
+
+After a successful pass, perform the full anchor, delay, first-coin, exact-set, SHRINCS and legacy checks. Count the sweep only once. Discard the temporary view and totals on success or failure. The precheck adds no persistent state.
+
 ## Soft-fork condition
 
 For a fixed parent and network parameters, evaluate the first DIP in full before imposing any DMB restriction. For every transaction, let O mean that at least one new output matches exact P2PKH. Let C mean that the transaction is non-coinbase and spends at least one exact P2PKH output. Then the later rule is
@@ -300,7 +308,7 @@ The qualitative comparison uses [proposal #14 at ec8cfeb](https://github.com/dog
 | What if a key was already public? | Disclosure rules can exclude the output from rescue. | No secrecy advantage remains. The mandatory spending rule still applies. |
 | What if a key leaked privately? | Someone with that knowledge might obtain the first eligible claim. | No exclusive first claim, but a rival may already have a mature binding. |
 | Deployment dependency | References #12 and needs claim and disclosure tracking. | Requires the first DIP’s P2PKH witness reservation and a second activation decision. |
-| Validation evidence | The authors describe regtest coverage including claims, disclosure, races and reorganizations. We did not rerun their suite. | Local serialization and signature fixtures only. Mixed-node activation remains untested. |
+| Validation evidence | The authors describe regtest coverage including claims, disclosure, races and reorganizations. We did not rerun their suite. | Signed fixtures and [experimental mixed-block validation](#connectblock-benchmarks). Mixed-node activation and the block-wide precheck remain untested. |
 
 **Disclosure timing in #14.** The claim-index section compares the claim height with the first indexed disclosure, including some non-spend pushes. The abstract and rationale distinguish prior publication from first spend and apply an N-block lead to the latter. For example, if a key appears in an unrelated push one block after the claim and N is greater than one, the two readings can disagree. The rationale and reported leak test preserve the earlier claim in this case. The table leaves this edge case unresolved. DMB avoids classifying disclosures, so its mandatory rule also burdens already exposed keys without restoring their secrecy.
 
@@ -447,6 +455,29 @@ In the first row, one more A transaction raises the total to 402,420 units and e
 
 **Scope.** The single-threaded harness used macOS arm64, Apple Clang 21 with `-O3`, Core `13ab626ec`, its bundled secp256k1 library and the SHRINCS verifier from `a932417e9`. It verified real legacy and SHRINCS signatures without signature caching, using an illustrative authorization encoding. It reconstructed the exact-set root and first-coin binding and verified a synthetic transaction Merkle branch. It did not run a DMB-enabled `ConnectBlock`, chainstate I/O, AuxPoW or parallel script scheduling. These measurements do not establish a worst-case block validation time.
 
+### ConnectBlock benchmarks
+
+**Baseline before the block-wide precheck.** An experimental regtest build of Core `13ab626ec` checked the running budget one transaction at a time. It called `ConnectBlock` with `fJustCheck=false`, including script verification, UTXO cache updates and undo writes for accepted blocks. Each row reports seven serial runs after one warm-up on macOS arm64 with Apple Clang 21 and `-O3`. The separate `ContextualCheckBlock` call, including witness commitment and weight checks, took a median of 3.1–3.3 ms across profiles and is excluded below.
+
+Each product counts stateful DMB sweeps × distinct legacy inputs per sweep. D denotes a separate single-input policy D spend. Its mode refers to SHRINCS. Both modes also require Falcon. Weights include 940 WU of measured block and coinbase overhead.
+
+| Workload | Block WU | Required units | Result | Median (ms) | Range (ms) |
+|---|---:|---:|---|---:|---:|
+| 13 × 512 | 3,965,680 | 282,152 | Accept | 722.82 | 720.43–772.98 |
+| 13 × 512 + 3 stateless D | 3,993,763 | 285,452 | Accept | 723.84 | 722.84–758.74 |
+| 4 × 512 + 7 × 663 + 1 stateful D + 1 stateless D | 3,996,014 | 340,480 | Accept | 820.84 | 816.10–826.28 |
+| 10 × 663 | 3,946,170 | 360,020 | Accept | 854.10 | 847.75–891.59 |
+| 10 × 663 + 13 stateful D | 3,999,886 | 367,170 | Accept | 857.86 | 851.46–862.37 |
+| Same, invalid final Falcon signature | 3,999,886 | 367,170 | Reject | 854.91 | 845.29–882.45 |
+| 10 × 611 + 1 stateful D | 3,967,022 | 399,700 | Accept | 901.80 | 894.69–912.95 |
+| 10 × 611 + 2 stateful D | 3,971,154 | 400,250 | Reject | 899.17 | 893.30–1020.81 |
+
+The 611-input sweeps each have 190 outputs. Each costs 39,915 units. Adding the second D spend would raise the total from 399,700 to 400,250. The running counter stopped at 399,700 after most signatures had already been checked. The proposed precheck must reject that block before the first signature check. The invalid Falcon case fits the budget and still requires cryptographic validation.
+
+These are fixture-specific measurements with synthetic ancestors, an in-memory parent UTXO view and distinct signed inputs within each block. The highest valid median was **901.80 ms**. The experiment establishes no worst-case time bound or precheck speedup. Repeat with the precheck enabled, cold storage and parallel workers before activation.
+
+For the 611-input fixture, the output vector occupies `1 + 190 × 43 = 8,171` bytes. Thus `L = 33,262` and `DMB_cost = 200 + 611 × 65 = 39,915`. The 512- and 663-input fixtures each have one output. The actual 940 WU overhead leaves room for a thirteenth stateful D spend alongside ten 663-input sweeps, with 114 WU remaining.
+
 ## Implementation and acceptance tests
 
 Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Review the proposed network delays against measured inclusion and reorganization scenarios before deployment. Freeze verification budgets, digest encoding and signature vectors before deployment.
@@ -455,7 +486,7 @@ At `H_D − 1` and `H_D`, test P2PKH payments, change, zero-value outputs, coinb
 
 Test a payment carrying a commitment and a Dogecoin coinbase carrying both the DMBU output and the witness commitment. Verify position zero with a nonzero output index, reject a wrong position, wrong output or parent-chain-only record, and test reorganization of the publication block. At depth 12 check stripped lengths 1,963 and 1,964 against the stateless item limit. Check that a carrier consuming the required first coin cannot authorize a sweep.
 
-Test the hashing formula against Core serialization at input and output count boundaries, repeated keys, changed output lengths and both signing modes. Reject unsupported hash-type flags and arithmetic overflow. Test exact and over-limit totals, including mixed native P2MR and DMB blocks, cache hits, candidate block resets and reorganizations. Check that the 512- and 663-input fixtures fit the proposed limits.
+Test the hashing formula against Core serialization at input and output count boundaries, repeated keys, changed output lengths and both signing modes. Reject unsupported hash-type flags and arithmetic overflow. Test exact and over-limit totals, including mixed native P2MR and DMB blocks, cache hits, candidate block resets and reorganizations. Check that the 512- and 663-input fixtures fit the proposed limits. Replay the 400,250-unit block and require zero signature checks and zero queued script jobs. Replay the 399,700-unit block and require both D signatures and all migration checks. Verify that a late invalid Falcon signature still fails after a successful precheck.
 
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 
