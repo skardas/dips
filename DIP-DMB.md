@@ -170,7 +170,7 @@ For a complete witness item capped at 8,192 bytes, stateless recovery leaves **2
 
 **Assessment.** DMB simplifies persistent node state and lets the owner approve the final payment. Proposal #14 provides stronger continuity for an eligible claim during a long confirmation delay and for later deposits. DMB shifts work to the wallet and requires post-quantum signature verification for each sweep. Neither design is simpler or safer in every respect.
 
-The comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/blob/36c7f5f2f99c7198ab2f7d65f600d574be646ca7/dip-xanimo-pqrescue.mediawiki) ([PR discussion](https://github.com/dogecoin/dips/pull/14)). Both are drafts. The benefits of a fixed destination depend on the owner having an eligible claim.
+The qualitative comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/blob/36c7f5f2f99c7198ab2f7d65f600d574be646ca7/dip-xanimo-pqrescue.mediawiki) ([PR discussion](https://github.com/dogecoin/dips/pull/14)). Both are drafts. The benefits of a fixed destination depend on the owner having an eligible claim.
 
 | Question | Proposal #14 | DMB |
 |---|---|---|
@@ -184,7 +184,7 @@ The comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/b
 | Can a holder change custodians after committing? | A qualifying claim continues to direct funds to its committed script. | Select a verified destination at signing time. An already signed payment cannot be revoked. |
 | What state must a signer protect? | No additional rescue signature or stateful signing position is required. | One irreversible reservation per fresh batch key under the recommended profile, or stateless signing throughout. |
 | How does recovery work? | Rebuild the spend to the claimed destination within the allowance. | Stateless retries require the verified migration key, a valid proof and the same unspent first coin. Recheck size and fees. |
-| What does a spend cost? | No additional PQ signature or opening proof under the claim rule. | One PQ signature and a proof per batch. The entire witness item must fit in 8,192 bytes. |
+| What does signature verification cost? | The sweep adds no PQ check. Separately funded claims add funding signatures per publication. | Each sweep adds one SHRINCS check. A shared commitment can reduce funding checks across keys. See [the 16-address example](#signature-verification-overhead). |
 | What if confirmation is delayed? | A qualifying earlier claim keeps its priority on the same chain. | Once the key is public, a competing binding can mature after DELAY. Confirmation before that point is not guaranteed. |
 | Are later deposits protected? | The qualifying claim continues to direct payments for that key or script. | No lasting protection after disclosure. Sweep the balance and retire the address. |
 | What if a key was already public? | Disclosure rules can exclude the output from rescue. | No secrecy advantage remains. The mandatory spending rule still applies. |
@@ -193,6 +193,28 @@ The comparison uses [proposal #14 at 36c7f5f](https://github.com/dogecoin/dips/b
 | Validation evidence | The authors describe regtest coverage including claims, disclosure, races and reorganizations. We did not rerun their suite. | Local serialization and signature fixtures only. Mixed-node activation remains untested. |
 
 **Disclosure timing in #14.** The claim-index section compares the claim height with the first indexed disclosure, including some non-spend pushes. The abstract and rationale distinguish prior publication from first spend and apply an N-block lead to the latter. For example, if a key appears in an unrelated push one block after the claim and N is greater than one, the two readings can disagree. The rationale and reported leak test preserve the earlier claim in this case. The table leaves this edge case unresolved. DMB avoids classifying disclosures, so its mandatory rule also burdens already exposed keys without restoring their secrecy.
+
+### Signature verification overhead
+
+**Sweep alone.** Both proposals verify the legacy signature on every P2PKH input. DMB also verifies one SHRINCS signature per sweep, regardless of the number of keys. In a local benchmark, verifying 16 ECDSA signatures took 466 µs. Adding one stateful SHRINCS signature raised the median to 512 µs.
+
+**Complete migration of 16 addresses.** Count the signatures that fund publication as well. With one independently funded publication per key, [proposal #14 at ec8cfeb](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki) requires 16 funding signatures. DMB can publish one root for all 16 keys with a single funding signature.
+
+Assume one confirmed UTXO per distinct, previously hidden compressed key, a 148-byte P2PKH input per coin, and one common eligible 34-byte destination script per sweep. Each publication uses one separate 148-byte sponsor input and a 34-byte change output. Sizes include the proposed witness discount. The last row models a miner accepting all 16 claim outputs in one transaction.
+
+| Migration | Publications + sweeps | Publication vB | Sweep vB | Total vB | ECDSA + SHRINCS checks | Median signature time |
+|---|---:|---:|---:|---:|---:|---:|
+| #14, separate claims | 16 + 1 | 4,544 | 2,421 | 6,965 | 32 + 0 | 951 µs |
+| DMB, stateful, 16 | 1 + 1 | 239 | 3,252 | 3,491 | 17 + 1 | 549 µs |
+| DMB, stateful, 8 + 8 | 2 + 2 | 478 | 3,488 | 3,966 | 18 + 2 | 623 µs |
+| DMB, stateless, 8 + 8 | 2 + 2 | 478 | 6,102 | 6,580 | 18 + 2 | 1,172 µs |
+| #14, bundled claims | 1 + 1 | 1,664 | 2,421 | 4,085 | 17 + 0 | 496 µs |
+
+**Funding matters.** The single stateful batch saved 15 funding checks and reduced median signature time by about 42% relative to separate claims. Bundled claims were faster to verify than DMB. [Dogecoin relay policy](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.cpp#L116) rejected the bundled publication with `multi-op-return`. This restriction is policy only. Adding claims to transactions already being funded can also reduce the incremental cost of #14.
+
+**Recovery matters.** With a 239-byte commitment transaction and a 12-level block Merkle branch, the fixed proof occupies 637 bytes. Sixteen depth-four key paths add 2,064 bytes. The stateful witness item fits at 3,301 bytes, but a stateless retry would need 8,530 bytes, exceeding the 8,192-byte limit. For this proof, plan two independent commitments of eight keys each with different first coins before disclosure. Each stateless item then fits at 7,242 bytes. Spending the first coin consumes its commitment, so a wallet cannot split one commitment across two sweeps.
+
+**Measurement scope.** Sizes use synthetic transactions serialized by Dogecoin Core `13ab626ec`. Timings use valid signatures over fixture digests with the SHRINCS verifier from `a932417e9`, 30 warm-up rounds and 300 measured rounds per case without a signature cache. Each row counts one confirmed migration path. Timings exclude transaction hashing, proof verification, claim indexing and other node work. They do not predict full validation time or fees.
 
 ### What the UTXO binding changes
 
