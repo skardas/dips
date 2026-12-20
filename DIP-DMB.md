@@ -153,6 +153,8 @@ Three distinct mechanisms contribute to this design.
 
 This profile changes no consensus fields. A SHRINCS public key supports many signatures. The single-use object is the stateful signing position. A node cannot infer from the blockchain whether a signer previously used that position offline.
 
+**Recommended starting target: 512 distinct addresses per commitment.** This is a wallet planning choice. Consensus sets no fixed address count. Before publishing, size the entire sweep with a stateless signature, including all coins under repeated keys and all intended outputs. Reduce the batch if necessary or if key availability is uncertain. One unavailable key can block the whole batch. See [capacity and comparison](#batch-capacity-and-publication-cost).
+
 1. **Prepare a batch.** Assign a fresh, independently controlled migration key to one intended sweep. Bind only that batch’s legacy keys to it. Never use the migration key for destination custody or ordinary payments. Check that the signer can recover the migration key and that the destination wallet independently reproduces the intended address. One key per batch limits the scope of an isolated migration-key compromise. A shared compromised seed or signing device defeats that isolation.
 2. **Check recovery capacity before disclosure.** Verify the anchor, actual input amounts, full output list, fee, and the remaining confirmation window. Allow room and fees for a stateless replacement. Plan separate commitments with distinct first coins for independent sweeps. Before publication and again before disclosure, verify access to all required keys and an eligible coin for each. Inventory all coins under each key. A confirmed sweep consumes the commitment even if it leaves a coin under a represented key behind.
 3. **Reserve before signing.** Use position zero only for a provably fresh key. All devices must share one atomic, durable, rollback-resistant record bound to that key. Transition from AVAILABLE to CLOSED before the signer runs. Only the successful caller may use position zero, once. If freshness or storage integrity is uncertain, disable future stateful signing for that key and use stateless signing with a verified key or stop. Stateless fallback does not repair prior position reuse or key compromise. Restoring an old backup must never recreate AVAILABLE.
@@ -197,6 +199,7 @@ The qualitative comparison uses [proposal #14 at 36c7f5f](https://github.com/dog
 | What goes on chain first? | One 80-byte claim payload per key or redeem script, in an 83-byte script. | A 36-byte payload in a 38-byte script can commit to a batch of keys. The commitment must leave the required coin unspent. |
 | Who funds publication? | A separate source or publisher may be necessary to avoid disclosure or satisfy existing claim rules. | A separate source or publisher must avoid disclosing the batch keys. No pre-funded P2MR balance is needed. |
 | Can the same commitment authorize later sweeps? | An eligible claim continues to govern matching outputs. | One confirmed sweep consumes the required first coin. Independent sweeps need distinct commitments. |
+| How many addresses fit one sweep by weight? | Up to 675 in the single-output example. Each key needs its own claim. | Up to 663 with stateless recovery under one commitment. Wallets should start at 512 and check the actual inputs and outputs. See [assumptions](#batch-capacity-and-publication-cost). |
 | Can a sweep omit a committed key? | Claims apply independently. A holder can spend a subset of eligible coins subject to the claim rules. | Every distinct committed key must appear. The node rebuilds the tree from scriptSigs with zero per-key proof bytes. Other coins under a represented key may be omitted. |
 | What must nodes remember? | Claim order and on-chain disclosures, with reorganization handling. | Existing headers and spent outputs suffice. Wallets retain the commitment transaction and its block Merkle branch. |
 | How is authorization selected? | The first eligible claim determines the destination. | The spender proves a mature binding and supplies a SHRINCS signature. Multiple bindings can coexist. |
@@ -234,6 +237,41 @@ Assume one confirmed UTXO per distinct, previously hidden compressed key, a 148-
 **Recovery with one commitment.** The node derives 16 leaves and computes 15 internal hashes. The complete proof remains 637 bytes. With a 548-byte stateful signature the item occupies 1,237 bytes. A 5,777-byte stateless signature brings it to 6,466 bytes, leaving 1,726 bytes free. Both alternatives use one commitment and one sweep. A replacement requires the same unspent first coin, the complete key set and fresh authorizations. A confirmed sweep consumes the commitment.
 
 **Measurement scope.** Sizes use synthetic transactions serialized by Dogecoin Core `13ab626ec`. Timings use valid signatures over fixture digests with the SHRINCS verifier from `a932417e9`, 30 warm-up rounds and 300 measured rounds per case without a signature cache. Each row counts one confirmed migration path. Timings exclude transaction hashing, proof verification, claim indexing and other node work. They do not predict full validation time or fees.
+
+### Batch capacity and publication cost
+
+**663 addresses fit one sweep with stateless recovery** under the 16-address example’s assumptions. Each address contributes one confirmed 148-byte input, including a compressed public key and a 71-byte DER signature plus its sighash byte. The sweep creates one 43-byte serialized P2MR output. The 239-byte publication and 12-level block branch keep the stateless item at 6,466 bytes regardless of the number of keys.
+
+For 253 through 65,535 inputs, the input count takes three bytes. The stripped transaction occupies `55 + 148n` bytes. Witness serialization adds two marker and flag bytes, one stack count per input, a three-byte item length and the item itself. The [standard transaction weight limit](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.h#L34) [rejects equality](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.cpp#L72).
+
+```text
+weight = 4 × (55 + 148n) + n + 5 + item_bytes
+       = 225 + 593n + item_bytes
+stateless input limit = floor((399,999 − 225 − 6,466) / 593) = 663
+```
+
+| Addresses | Stateless sweep weight | Sweep vB | Weight policy result |
+|---:|---:|---:|---|
+| 512 | 310,307 WU | 77,577 | Recommended starting target with 22.4% headroom |
+| 663 | 399,850 WU | 99,963 | Fits with 149 usable WU remaining |
+| 664 | 400,443 WU | 100,111 | Exceeds the limit |
+
+At 663 inputs, a second P2MR output raises the weight to 400,022 WU. Reserving the full 8,192-byte item allows 660 inputs with one output. A stateful signature alone allows 672, but a stateless replacement at that size would fail the weight check. Every additional UTXO costs another input even when the key repeats.
+
+**Comparison with #14.** Using the same funding model and proposal revision as the 16-address benchmark, #14 fits 675 inputs by sweep weight alone because it carries no DMB witness. Its publication cost grows with the key count. The bundled rows assume a miner accepts multiple claim outputs despite the relay restriction. Each total sums separately confirmed transactions. The weight limit applies to each transaction individually.
+
+| Addresses | Migration | Publications + sweeps | Publication vB | Sweep vB | Total vB | ECDSA + SHRINCS checks |
+|---:|---|---:|---:|---:|---:|---:|
+| 512 | #14, separate claims | 512 + 1 | 145,408 | 75,831 | 221,239 | 1,024 + 0 |
+| 512 | #14, bundled claims | 1 + 1 | 47,298 | 75,831 | 123,129 | 513 + 0 |
+| 512 | DMB, stateful | 1 + 1 | 239 | 76,270 | 76,509 | 513 + 1 |
+| 512 | DMB, stateless | 1 + 1 | 239 | 77,577 | 77,816 | 513 + 1 |
+| 663 | #14, separate claims | 663 + 1 | 188,292 | 98,179 | 286,471 | 1,326 + 0 |
+| 663 | #14, bundled claims | 1 + 1 | 61,190 | 98,179 | 159,369 | 664 + 0 |
+| 663 | DMB, stateful | 1 + 1 | 239 | 98,656 | 98,895 | 664 + 1 |
+| 663 | DMB, stateless | 1 + 1 | 239 | 99,963 | 100,202 | 664 + 1 |
+
+**Scope.** Core `13ab626ec` serialized the transaction shapes. The 663- and 664-input tests also verified distinct ECDSA signatures over legacy transaction digests. Witness contents were size placeholders. These estimates assume both deployments, updated relay rules and unchanged weight policy. Unmodified Core rejects the proposed P2MR output and legacy witness. Final validation budgets, actual signature lengths, proof size and wallet policy may change the usable batch size. The measurements establish neither current network acceptance nor a consensus maximum.
 
 ### What the UTXO binding changes
 
