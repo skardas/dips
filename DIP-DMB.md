@@ -18,7 +18,7 @@ The recommended wallet policy dedicates a fresh SHRINCS key to each sweep. It us
 
 ## Motivation and activation
 
-An ordinary migration discloses the legacy public key before the transaction confirms. DMB lets a wallet commit to a SHRINCS key before that disclosure and choose the fee and destinations later. The wallet still needs an independent source of funding for the commitment.
+An ordinary migration discloses the legacy public key before the transaction confirms. DMB lets a wallet commit to a SHRINCS key before that disclosure and choose the fee and destinations later. The wallet can ask a publisher or miner to include the commitment in a transaction they already plan to create.
 
 Let `H_P` denote activation of the prerequisite DIP and `H_D` the first block enforcing DMB. Require **H_D > H_P** and an independent deployment decision. Never infer DMB activation from P2MR activation. If the prerequisite is inactive on the candidate parent’s chain, DMB must remain inactive. No height is assigned.
 
@@ -56,9 +56,9 @@ For a commitment included at height `h`, the first eligible DMB block is `max(H_
 
 Earlier disclosure or a pre-existing competing binding can shorten or eliminate that window. Recheck the anchor and maturity after a reorganization. No finite delay guarantees inclusion, finality or priority during sustained censorship. The [relay preference](#older-commitment-preference) cannot force a miner to include the owner’s sweep.
 
-## Two transactions
+## Publication and migration
 
-1. **Commit.** The wallet generates a dedicated SHRINCS key pair for the batch. It binds each legacy public key to the same single-leaf P2MR policy B root. The wallet selects a confirmed P2PKH output from the intended sweep, reserves it locally and binds its outpoint and creation height to the Merkle root `M`. A publisher records the resulting digest `B` in a 38-byte script, `OP_RETURN PUSH36 "DMBU" <B>`. The publisher must leave the selected output unspent. The commitment transaction must draw on a separate funding source that does not reveal any of the public keys being migrated. The publisher needs no access to the wallet’s signing keys. After enforcement, a sponsor can spend its own P2MR coin and return change to P2MR. A plain P2PKH funding spend would itself require DMB.
+1. **Commit.** The wallet generates a dedicated SHRINCS key pair for the batch. It binds each legacy public key to the same single-leaf P2MR policy B root. The wallet selects a confirmed P2PKH output from the intended sweep, reserves it locally and binds its outpoint and creation height to the Merkle root `M`. A publisher records the resulting digest `B` in a 38-byte script, `OP_RETURN PUSH36 "DMBU" <B>`. The publisher must leave the selected output unspent. Keep the batch keys private. The publisher needs only the 36-byte record and no access to the wallet’s signing keys.
 2. **Migrate.** Once the next block meets the [activation and maturity conditions](#commitment-delay), the wallet chooses the destinations and fee. It must spend the selected output as `vin[0]`. It must spend at least one coin for every committed key and may include more coins under those same keys. The legacy inputs fund the fee.
 
 ```text
@@ -69,6 +69,22 @@ vout[0..m)   payments
 ```
 
 The first DIP reserves exactly this shape. Only input zero carries one witness item. Its complete length, including the four-byte prefix, must be at most 8,192 bytes. Reject additional items. A wallet must check the final size before disclosure and verify that the actual anchor leaves room for the intended recovery mode. PQKey is the 48-byte SHRINCS public key. No companion input, annex or data output is required in the spend.
+
+### Commitment publication
+
+Any otherwise valid Dogecoin transaction may carry the commitment output, including the Dogecoin coinbase. No dedicated funding transaction or extra input is required for the record. Publishers should use a zero-value output. The same exact script, first-coin binding, proof limits and delay apply to all three routes.
+
+| Route | How to publish |
+|---|---|
+| Dedicated transaction | A publisher spends an independent coin, for example a P2MR input with P2MR change. |
+| Existing transaction | Add the record while constructing an unrelated payment, before signing its outputs. Leave the first coin unspent and avoid revealing any batch key. Check fees, weight and relay policy again. |
+| Dogecoin coinbase | A cooperating miner includes a separate output alongside the payout and any required witness commitment. Use transaction position zero and the actual output index. An AuxPoW parent-chain record does not qualify. |
+
+An ordinary transaction still needs valid inputs. After enforcement, a wallet holding only P2PKH coins with no mature binding cannot fund its first publication through a standalone ordinary spend. It can request inclusion from another publisher or a miner. Inclusion is voluntary and may carry a service fee. A future sweep cannot pay an earlier transaction’s input cost retroactively.
+
+Coinbase publication needs no spend of the miner’s reward. Coinbase spend maturity therefore adds no wait to the commitment delay. The miner must preserve the separate witness commitment and all existing coinbase rules. Nodes do not relay standalone coinbases.
+
+Before disclosing any key, verify and retain the final stripped carrier transaction, output index and transaction Merkle branch against the active chain. Check the [actual proof size](#incremental-publication-cost) including unrelated outputs. If the carrier is too large, arrange a smaller publication and wait for that anchor to mature before disclosure.
 
 ## Binding and proof encoding
 
@@ -83,7 +99,7 @@ proof = h:u32 || position:u32 || vout:u32 || CompactSize(len(Tx_C)) || Tx_C
         || block_branch
 ```
 
-Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes. R is the [single-leaf policy B root](DIP-P2MR.md#single-leaf-commitment) computed from PQKey. This authorizing key does not constrain the payment destinations. Tx_C is the exact stripped commitment transaction. The block branch starts with a one-byte depth (0–32) followed by that many 32-byte siblings, bottom up. The proof ends there. No key count, leaf indices, membership paths or selection mask follow it.
+Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes. R is the [single-leaf policy B root](DIP-P2MR.md#single-leaf-commitment) computed from PQKey. This authorizing key does not constrain the payment destinations. Tx_C is the entire stripped carrier transaction, including every input, scriptSig and output. For a Dogecoin coinbase, retain its coinbase scriptSig and omit witness serialization as usual. The block branch starts with a one-byte depth (0–32) followed by that many 32-byte siblings, bottom up. The proof ends there. No key count, leaf indices, membership paths or selection mask follow it.
 
 ### Exact-set commitment
 
@@ -140,7 +156,7 @@ Suppose the candidate chain has P2MR active at height 100, DMB active at 200 and
 
 From `H_D` onward, any non-coinbase transaction spending at least one output that matches the exact P2PKH template must follow the format above. Every input must spend an exact P2PKH output as defined by the first DIP. Require exactly two pushes in each scriptSig, the legacy signature with hash type ALL and the serialized public key. This rules out mixed-input transactions involving P2PKH and ordinary P2PKH spends by older wallets. Activation requires a community decision. All existing validation rules remain in force.
 
-1. Check encoding and budgets. Parse Tx_C completely, require more than 64 bytes and verify that the indexed output is exactly the commitment script above. Require position < 2^depth. Fold SHA256d(Tx_C) with the block siblings using SHA256d and the position bits, least significant first. Match the Merkle root of the ancestor at h on the candidate parent’s chain. Require H ≥ h and H − h ≥ DELAY for candidate height H.
+1. Check encoding and budgets. Parse Tx_C completely, require more than 64 bytes and verify that the indexed output is exactly the commitment script above. Require position < 2^depth. For a coinbase carrier require position zero. The field vout selects the record within the transaction independently of position. Fold SHA256d(Tx_C) with the block siblings using SHA256d and the position bits, least significant first. Match the Merkle root of the ancestor at h on the candidate parent’s chain. Require H ≥ h and H − h ≥ DELAY for candidate height H.
 2. Compute the policy B root from `PQKey`. Reconstruct `M` using the [exact-set algorithm](#exact-set-commitment) over all inputs. Bound temporary storage by the input count and account for sorting, leaf hashing and branch hashing in validation budgets.
 3. Look up the unspent first input, enforce `birth < h` and recompute `B` as specified above. Reject any mismatch with the digest in the indexed output of `Tx_C`. Do not update the coin view during this check.
 4. Verify the SHRINCS signature. Reject missing or trailing data. Charge the verification cost against both transaction and block budgets. Apply ordinary input consumption and undo rules as for any valid transaction.
@@ -241,7 +257,8 @@ The qualitative comparison uses [proposal #14 at ec8cfeb](https://github.com/dog
 |---|---|---|
 | Which outputs are covered? | P2PKH and P2SH, subject to disclosure rules and exemptions. | Exact P2PKH only. After activation, a transaction spending any P2PKH output must use P2PKH inputs exclusively. |
 | What goes on chain first? | One 80-byte claim payload per key or redeem script, in an 83-byte script. | A 36-byte payload in a 38-byte script can commit to a batch of keys. The commitment must leave the required coin unspent. |
-| Who funds publication? | A separate source or publisher may be necessary to avoid disclosure or satisfy existing claim rules. | A separate source or publisher must avoid disclosing the batch keys. The migrating owner needs no pre-funded P2MR balance when a sponsor pays. |
+| Who funds the first publication? | [Hidden, unclaimed coins alone cannot fund it after activation](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki#L108). The fee allowance applies to the later spend. | A wallet with only P2PKH coins and no mature binding needs help to publish unless it mines the block itself. No prior P2MR balance is required of the owner. |
+| Can an existing payment or coinbase carry the record? | The [claim format](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki#L37) allows a publisher to add a 92-byte output per claim. | A [47-byte output](#incremental-publication-cost) covers the batch. The complete stripped carrier must fit the later proof. |
 | Can the same commitment authorize later sweeps? | An eligible claim continues to govern matching outputs. | One confirmed sweep consumes the required first coin. Independent sweeps need distinct commitments. |
 | How many addresses fit one sweep by weight? | Up to 675 in the single-output example. Each key needs its own claim. | Up to 663 with stateless recovery under one commitment. Wallets should start at 512 and check the actual inputs and outputs. See [assumptions](#batch-capacity-and-publication-cost). |
 | Can a sweep omit a committed key? | Claims apply independently. A holder can spend a subset of eligible coins subject to the claim rules. | Every distinct committed key must appear. The node rebuilds the tree from scriptSigs with zero per-key proof bytes. Other coins under a represented key may be omitted. |
@@ -278,7 +295,7 @@ The qualitative comparison uses [proposal #14 at ec8cfeb](https://github.com/dog
 
 Both have 10 bytes of transaction framing, a 41-byte input and 43 bytes of change. The data output adds 47 bytes for DMB or 92 for each #14 claim. With no annex, the sponsor witness adds 96 bytes of framing, key and policy data plus the signature (548 or 5,777 bytes). Count the witness in publication weight. Only the stripped transaction enters the DMB proof.
 
-**Complete migration of 16 addresses.** The tables use a stateful sponsor for both proposals. DMB row labels refer to the sweep signature alone. Assume one confirmed 148-byte input per distinct hidden compressed key, one common eligible 34-byte destination script, sufficient fee allowance and ordinary witness weight pricing.
+**Complete migration of 16 addresses.** The following dedicated-publication example uses a stateful sponsor for both proposals. DMB row labels refer to the sweep signature alone. Assume one confirmed 148-byte input per distinct hidden compressed key, one common eligible 34-byte destination script, sufficient fee allowance and ordinary witness weight pricing.
 
 | Migration | Publications + sweeps | Publication vB | Sweep vB | Total vB | ECDSA + SHRINCS checks | Median signature time |
 |---|---:|---:|---:|---:|---:|---:|
@@ -293,9 +310,37 @@ Both have 10 bytes of transaction framing, a 41-byte input and 43 bytes of chang
 
 **Measurement scope.** Core `13ab626ec` serialized synthetic shapes. Timings used valid fixture signatures with the SHRINCS verifier from `a932417e9`, 30 warm-ups and 300 measured rounds without a signature cache. The 16 sponsor checks alternated two test fixtures. Each row counts one confirmed path. Timings exclude hashing transaction data, proof verification, claim indexing and other node work. Virtual size does not determine the actual fee paid.
 
+### Incremental publication cost
+
+When a payment or Dogecoin coinbase would already exist, count only the bytes added to that transaction plus the entire later sweep. The dedicated-publication tables instead count the full sponsor transaction. Neither measure includes off-chain charges.
+
+| Record | Payload | Script | Added output | Added weight |
+|---|---:|---:|---:|---:|
+| DMB, one batch | 36 B | 38 B | 47 vB | 188 WU |
+| #14, one claim | 80 B | 83 B | 92 vB | 368 WU |
+
+Each output includes an eight-byte amount and one byte of script length. Assume unchanged output-count prefix width, input sizes and witness lengths. Crossing a CompactSize threshold or adding funding inputs costs more. The comparison assumes one free data-output slot per ordinary payment. Current relay policy restricts multiple data outputs in an ordinary transaction. Coinbase construction is separate from relay.
+
+**Proof cost.** Only DMB carries the stripped publication in the sweep. For a 12-level transaction branch the proof takes `12 + CompactSizeLength(L) + L + 385` bytes, where L is the final stripped carrier length. With a 2,363-byte stateless proof budget, L can be at most **1,963 bytes** at that depth. Large pool payout transactions may exceed this limit.
+
+| Example carrier | Before record, stripped | After record, stripped | DMB proof | Stateful item | Stateless item |
+|---|---:|---:|---:|---:|---:|
+| Native P2MR payment with two P2MR outputs | 137 B | 184 B | 582 B | 1,182 B | 6,411 B |
+| Dogecoin coinbase with one P2MR payout and a witness commitment | 146 B | 193 B | 591 B | 1,191 B | 6,420 B |
+
+**Incremental migration size in vB.** Each DMB column adds one record to the indicated carrier. The #14 column adds one claim per key across existing carriers, with no new funding inputs or output-count prefix expansion. It assumes sufficient willing publishers. The sweep assumptions match the dedicated examples.
+
+| Addresses | #14, shared carriers | DMB payment, stateful | DMB payment, stateless | DMB coinbase, stateful | DMB coinbase, stateless |
+|---:|---:|---:|---:|---:|---:|
+| 16 | 3,893 | 2,769 | 4,076 | 2,771 | 4,079 |
+| 512 | 122,935 | 76,303 | 77,610 | 76,305 | 77,613 |
+| 663 | 159,175 | 98,689 | 99,996 | 98,691 | 99,998 |
+
+For 16 addresses, #14 costs less than either stateless DMB route in this model. At 512 and 663 addresses the single batch record offsets the larger DMB sweep. Sharing an existing carrier adds no signature check for publication under these assumptions. The DMB sweep still requires one SHRINCS verification. These are Core serialization measurements with synthetic carriers, not mined block or fee measurements.
+
 ### Batch capacity and publication cost
 
-**663 addresses fit one sweep with stateless recovery** under the 16-address example’s assumptions. Each address contributes one confirmed 148-byte input, including a compressed public key and a 71-byte DER signature plus its sighash byte. The sweep creates one 43-byte serialized P2MR output. The 141-byte stripped publication and 12-level block branch keep the stateless item at 6,368 bytes regardless of the number of keys.
+**663 addresses fit one sweep with stateless recovery** under the dedicated 16-address example’s assumptions. Each address contributes one confirmed 148-byte input, including a compressed public key and a 71-byte DER signature plus its sighash byte. The sweep creates one 43-byte serialized P2MR output. The 141-byte stripped publication and 12-level block branch keep the stateless item at 6,368 bytes regardless of the number of keys.
 
 For 253 through 65,535 inputs, the input count takes three bytes. The stripped transaction occupies `55 + 148n` bytes. Witness serialization adds two marker and flag bytes, one stack count per input, a three-byte item length and the item itself. The [standard transaction weight limit](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.h#L34) [rejects equality](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.cpp#L72).
 
@@ -313,7 +358,7 @@ stateless input limit = floor((399,999 − 225 − 6,368) / 593) = 663
 
 At 663 inputs, a second P2MR output raises the weight to 399,924 WU, still below the limit. Reserving the full 8,192-byte item allows 660 inputs with one output. A stateful signature alone allows 672, but a stateless replacement at that size would fail the weight check. Every additional UTXO costs another input even when the key repeats.
 
-**Comparison with #14.** Using the same funding model and proposal revision as the 16-address benchmark, #14 fits 675 inputs by sweep weight alone because it carries no DMB witness. Its publication cost grows with the key count. The bundled rows assume a miner accepts multiple claim outputs despite the relay restriction. Each total sums separately confirmed transactions. The weight limit applies to each transaction individually.
+**Comparison with #14.** Using the same dedicated stateful sponsor and proposal revision as the 16-address benchmark, #14 fits 675 inputs by sweep weight alone because it carries no DMB witness. Its publication cost grows with the key count. The bundled rows assume a miner accepts multiple claim outputs despite the relay restriction. Each total sums separately confirmed transactions. The weight limit applies to each transaction individually.
 
 | Addresses | Migration | Publications + sweeps | Publication vB | Sweep vB | Total vB | ECDSA + SHRINCS checks |
 |---:|---|---:|---:|---:|---:|---:|
@@ -340,7 +385,7 @@ Ordinary double-spend checks already prevent two transactions from consuming the
 | A distinct key is missing or added | The reconstructed digest fails. A fresh signature cannot authorize a different key set under that commitment. |
 | A coin is omitted under a represented key | The sweep can still confirm if it spends the required first coin. Any remaining coin needs another eligible commitment. |
 | A wallet spends the first coin early or shares it between batches | Every commitment relying on that coin becomes unusable on the active chain. Wallets should reserve the coin against unrelated spends. |
-| The funding transaction is re-mined at another height | The old digest no longer matches. A fresh commitment and delay may be needed. A reorganization that merely undoes the sweep may instead restore the original coin. |
+| The transaction creating the required first coin is re-mined at another height | The old digest no longer matches. A fresh commitment and delay may be needed. A reorganization that merely undoes the sweep may instead restore the original coin. |
 | A different binding exists | An independent commitment using another coin can remain eligible. The rule gives no exclusivity to a key, signing position or destination. |
 | The owner is censored after disclosure | The original coin remains unspent. A rival binding may mature. The UTXO rule gives the owner no priority. |
 
@@ -353,6 +398,8 @@ Ordinary double-spend checks already prevent two transactions from consuming the
 Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Review the proposed network delays against measured inclusion and reorganization scenarios before deployment. Freeze verification budgets, digest encoding and signature vectors before deployment.
 
 At `H_D − 1` and `H_D`, test P2PKH payments, change, zero-value outputs, coinbase rewards and blocks without any legacy spend. Test a pre-enforcement anchor with legacy change, a later P2MR-sponsored commitment, a dormant coin first registered well after enforcement, and an activation reorganization. Verify the exact template boundary and leave AuxPoW parent outputs outside the test.
+
+Test a payment carrying a commitment and a Dogecoin coinbase carrying both the DMBU output and the witness commitment. Verify position zero with a nonzero output index, reject a wrong position, wrong output or parent-chain-only record, and test reorganization of the publication block. At depth 12 check stripped lengths 1,963 and 1,964 against the stateless item limit. Check that a carrier consuming the required first coin cannot authorize a sweep.
 
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 
