@@ -154,12 +154,32 @@ Suppose the candidate chain has P2MR active at height 100, DMB active at 200 and
 
 ## Additional node checks
 
-From `H_D` onward, any non-coinbase transaction spending at least one output that matches the exact P2PKH template must follow the format above. Every input must spend an exact P2PKH output as defined by the first DIP. Require exactly two pushes in each scriptSig, the legacy signature with hash type ALL and the serialized public key. This rules out mixed-input transactions involving P2PKH and ordinary P2PKH spends by older wallets. Activation requires a community decision. All existing validation rules remain in force.
+From `H_D` onward, any non-coinbase transaction spending at least one output that matches the exact P2PKH template must follow the format above. Every input must spend an exact P2PKH output as defined by the first DIP. Require exactly two pushes in each scriptSig, the legacy signature ending in exactly `0x01` (SIGHASH_ALL without ANYONECANPAY) and the serialized public key. This rules out mixed-input transactions involving P2PKH and ordinary P2PKH spends by older wallets. Activation requires a community decision. All existing validation rules remain in force.
 
-1. Check encoding and budgets. Parse Tx_C completely, require more than 64 bytes and verify that the indexed output is exactly the commitment script above. Require position < 2^depth. For a coinbase carrier require position zero. The field vout selects the record within the transaction independently of position. Fold SHA256d(Tx_C) with the block siblings using SHA256d and the position bits, least significant first. Match the Merkle root of the ancestor at h on the candidate parent’s chain. Require H ≥ h and H − h ≥ DELAY for candidate height H.
-2. Compute the policy B root from `PQKey`. Reconstruct `M` using the [exact-set algorithm](#exact-set-commitment) over all inputs. Bound temporary storage by the input count and account for sorting, leaf hashing and branch hashing in validation budgets.
+1. Check encoding and the [verification budget](#verification-budget) before expensive work. Parse Tx_C completely, require more than 64 bytes and verify that the indexed output is exactly the commitment script above. Require position < 2^depth. For a coinbase carrier require position zero. The field vout selects the record within the transaction independently of position. Fold SHA256d(Tx_C) with the block siblings using SHA256d and the position bits, least significant first. Match the Merkle root of the ancestor at h on the candidate parent’s chain. Require H ≥ h and H − h ≥ DELAY for candidate height H.
+2. Compute the policy B root from `PQKey`. Reconstruct `M` using the [exact-set algorithm](#exact-set-commitment) over all inputs. Bound temporary storage by the input count. Reconstruct the tree once per sweep.
 3. Look up the unspent first input, enforce `birth < h` and recompute `B` as specified above. Reject any mismatch with the digest in the indexed output of `Tx_C`. Do not update the coin view during this check.
-4. Verify the SHRINCS signature. Reject missing or trailing data. Charge the verification cost against both transaction and block budgets. Apply ordinary input consumption and undo rules as for any valid transaction.
+4. Verify the SHRINCS signature. Reject missing or trailing data. Apply ordinary input consumption and undo rules as for any valid transaction.
+
+## Verification budget
+
+DMB uses the [P2MR shared verification budget](DIP-P2MR.md#shared-verification-budget). A legacy P2PKH signature uses the original SIGHASH_ALL serialization even though the SHRINCS authorization travels in witness. Each input causes the legacy transaction data to be hashed again. An allowance based only on the number of SHRINCS checks would miss this work.
+
+Let `n` count **all inputs**, including repeated keys. Let `O` be the byte length of the serialized output vector, including its CompactSize count, every amount, every script length prefix and every script. Let `L` be the number of bytes in the first hash pass for one legacy signature. Compute once per sweep using checked 64-bit integer arithmetic.
+
+```text
+L = 8 + CompactSizeLength(n) + 41 × n + O + 25 + 4
+Q = 200 for stateful SHRINCS or 750 for stateless SHRINCS
+DMB_cost = Q + n × ((L + 511) div 512)
+```
+
+Here `div` is integer division rounded down. Version and locktime use eight bytes together. Each input contributes a 36-byte outpoint, a one-byte empty script length and a four-byte sequence. For the input being signed, substituting the exact 25-byte P2PKH script keeps the length prefix at one byte. The final four bytes encode the hash type. Neither the actual scriptSigs nor witness data enter `L`.
+
+1. Validate the signing modes, signature lengths and framing. Charge `Q` once to input zero against the **16,000-unit input limit**.
+2. Charge the legacy hashing term at transaction scope. Reject `DMB_cost > 40,000`. The formula already includes `Q`. Do not add it twice.
+3. Add the sweep total once to the candidate block’s running native P2MR and DMB total. Reject totals above **400,000 units**. For example, a 36,552-unit sweep fits with 363,448 units already used and fails with 363,449. Check the budget before scheduling expensive verification and charge the same work on cache hits.
+
+The proposed 512-byte unit caps aggregate DMB first-pass hashing at 20,480,000 bytes per transaction and 204,800,000 bytes per block. Actual headroom is smaller after signature charges. The proposal relies on the existing proof and weight bounds for anchor processing and key sorting, with no separate tree counter. Benchmark those assumptions and mixed native workloads before activation. These units do not predict elapsed time.
 
 ## Soft-fork condition
 
@@ -243,7 +263,7 @@ The same public key and transaction format support both SHRINCS modes. The first
 
 The 16-address example below uses a 12-byte anchor, a 141-byte stripped transaction with a one-byte length prefix and a 385-byte block branch. The proof is identical in size for one or sixteen keys with this publication and anchor. The item includes the four-byte prefix and 48-byte public key. The depth-1 signature saves 5,229 bytes compared with stateless signing.
 
-For 16 inputs, the marker, flag, item count, item length and 15 empty witness counts add 21 bytes outside the item. The three examples add 1,160, 1,176 and 6,389 weight units respectively (290, 294 and 1,598 additional vB at ordinary weight pricing). PQ verification budgets and fees remain open.
+For 16 inputs, the marker, flag, item count, item length and 15 empty witness counts add 21 bytes outside the item. The three examples add 1,160, 1,176 and 6,389 weight units respectively (290, 294 and 1,598 additional vB at ordinary weight pricing). The [verification budget](#verification-budget) applies separately from weight and fee policy.
 
 Stateless recovery leaves **2,363 bytes for the proof** within the 8,192-byte item limit. Check the actual stripped publication length, its CompactSize prefix and the block depth. Splitting the key set alone does not shrink this proof. Legacy inputs still increase transaction weight, verification work and fees.
 
@@ -371,7 +391,7 @@ At 663 inputs, a second P2MR output raises the weight to 399,924 WU, still below
 | 663 | DMB, stateful | 1 + 1 | 302 | 98,631 | 98,933 | 663 + 2 |
 | 663 | DMB, stateless | 1 + 1 | 302 | 99,938 | 100,240 | 663 + 2 |
 
-**Scope.** Core `13ab626ec` serialized the transaction shapes. The 663- and 664-input tests also verified distinct ECDSA signatures over legacy transaction digests. Witness contents were size placeholders. These estimates assume both deployments, updated relay rules and unchanged weight policy. Unmodified Core rejects the proposed P2MR output and legacy witness. Final validation budgets, actual signature lengths, proof size and wallet policy may change the usable batch size. The measurements establish neither current network acceptance nor a consensus maximum.
+**Scope.** Core `13ab626ec` serialized the transaction shapes. The 663- and 664-input tests also verified distinct ECDSA signatures over legacy transaction digests. In those capacity tests the witness contents were size placeholders. The separate [verification benchmarks](#verification-benchmarks) use signed fixtures. These estimates assume both deployments, updated relay rules and unchanged weight policy. Unmodified Core rejects the proposed P2MR output and legacy witness. Final validation budgets, actual signature lengths, proof size and wallet policy may change the usable batch size. The measurements establish neither current network acceptance nor a consensus maximum.
 
 ### What the UTXO binding changes
 
@@ -393,6 +413,28 @@ Ordinary double-spend checks already prevent two transactions from consuming the
 
 **Engineering judgment.** Retain the binding when the desired policy is one confirmed sweep per commitment. Its marginal cost is one tagged hash over 72 bytes and a check of existing coin metadata. Its principal cost is the loss of flexibility in coin selection and recovery. The index savings come from header-based proofs, independently of this added rule. No matched end-to-end benchmark establishes lower total validation cost.
 
+## Verification benchmarks
+
+These local measurements use the dedicated publication example with a 539-byte proof, one 43-byte P2MR output and one 148-byte legacy input per distinct compressed key. The serialized output vector is 44 bytes. For 512 inputs, `L = 21,076` and each input costs 42 hashing units. For 663 inputs, `L = 27,267` and each costs 54. Both batches fit the proposed transaction budget in both signing modes.
+
+| Inputs | Mode | Weight (WU) | Units | Legacy scripts (ms) | Proof and digest (ms) | SHRINCS (ms) | Combined (ms) |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 512 | Stateful | 304,980 | 21,704 | 55.64 | 1.23 | 0.053 | 57.60 |
+| 512 | Stateless | 310,209 | 22,254 | 53.12 | 1.18 | 0.308 | 54.70 |
+| 663 | Stateful | 394,523 | 36,002 | 85.02 | 1.57 | 0.052 | 86.99 |
+| 663 | Stateless | 399,752 | 36,552 | 82.72 | 1.50 | 0.313 | 84.54 |
+
+Each column reports a median over nine rounds after warm-up. Combined times use the sum within each round. The legacy work is identical across signing modes and its timing variation exceeds the difference in SHRINCS time. Legacy hashing alone took about 59 ms in the 663-input stateless fixture, already included in the legacy column.
+
+**Near-full block workloads.** These runs reserve 4,000 WU for overhead and use distinct stateful sweeps with disjoint inputs, independent migration keys and synthetic anchors. They include transaction precomputation. Each row summarizes five serial passes.
+
+| Sweeps × inputs | Total inputs | Sweep weight (WU) | Shared units | Median (ms) | Observed range (ms) |
+|---|---:|---:|---:|---:|---:|
+| 13 × 512 | 6,656 | 3,964,740 | 282,152 | 728.4 | 719.4–738.5 |
+| 10 × 663 | 6,630 | 3,945,230 | 360,020 | 863.8 | 855.7–876.0 |
+
+**Scope.** The single-threaded harness used macOS arm64, Apple Clang 21 with `-O3`, Core `13ab626ec`, its bundled secp256k1 library and the SHRINCS verifier from `a932417e9`. It verified real legacy and SHRINCS signatures without signature caching, using an illustrative authorization encoding. It reconstructed the exact-set root and first-coin binding and verified a synthetic transaction Merkle branch. It did not run a DMB-enabled `ConnectBlock`, chainstate I/O, AuxPoW or parallel script scheduling. These measurements do not establish a worst-case block validation time.
+
 ## Implementation and acceptance tests
 
 Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enforces DMB. A local fixture exercised real ECDSA and both SHRINCS modes against a synthetic anchor with an illustrative digest. It does not establish block acceptance. Review the proposed network delays against measured inclusion and reorganization scenarios before deployment. Freeze verification budgets, digest encoding and signature vectors before deployment.
@@ -400,6 +442,8 @@ Neither Dogecoin checkout `13ab626ec` nor the SegWit prototype `a932417e9` enfor
 At `H_D − 1` and `H_D`, test P2PKH payments, change, zero-value outputs, coinbase rewards and blocks without any legacy spend. Test a pre-enforcement anchor with legacy change, a later P2MR-sponsored commitment, a dormant coin first registered well after enforcement, and an activation reorganization. Verify the exact template boundary and leave AuxPoW parent outputs outside the test.
 
 Test a payment carrying a commitment and a Dogecoin coinbase carrying both the DMBU output and the witness commitment. Verify position zero with a nonzero output index, reject a wrong position, wrong output or parent-chain-only record, and test reorganization of the publication block. At depth 12 check stripped lengths 1,963 and 1,964 against the stateless item limit. Check that a carrier consuming the required first coin cannot authorize a sweep.
+
+Test the hashing formula against Core serialization at input and output count boundaries, repeated keys, changed output lengths and both signing modes. Reject unsupported hash-type flags and arithmetic overflow. Test exact and over-limit totals, including mixed native P2MR and DMB blocks, cache hits, candidate block resets and reorganizations. Check that the 512- and 663-input fixtures fit the proposed limits.
 
 Consensus tests must reject a substituted first outpoint even under the same public key, an incorrect creation height, a coin created at or after h, a bare inner root and a second spend through a copied commitment. Check two conflicts in one block, conflicts across blocks, restoration after disconnect and two independent commitments using different coins. Test both signing modes against the same outer digest.
 

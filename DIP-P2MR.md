@@ -92,14 +92,32 @@ The proposed stack, in serialization order, is `[hash_type, signer_items…, bod
 
 1. Require the native program and empty scriptSig. Parse the stack exactly. Check depth zero, the allowed clause list and the recomputed root.
 2. Require one signer item per clause in order. Each contains key index `00`, the public key and signature. Enforce the suite lengths and match each key commitment. Reject trailing data.
-3. For the initial draft use full-transaction signing with an empty hash-type item. Bind the genesis hash, transaction version, locktime, ordered input outpoints, amounts, previous scripts, sequences, outputs, input index, root, leaf and any annex. Use the prototype’s `DogePQ/SegWitSpend/v1` digest and `DogePQ/SegWitSign/v1` signer separation. Both D signatures must authorize the same spend digest. Verify every required signature.
-4. Charge every verification to the input, transaction and block budgets, including both checks for D. Reject over-budget spends. Final pricing requires measurements.
+3. For the initial draft use full-transaction signing with an empty hash-type item. Bind the genesis hash, transaction version, locktime, ordered input outpoints, amounts, previous scripts, sequences, outputs, input index, root, leaf and any annex. Use the prototype’s `DogePQ/SegWitSpend/v1` digest and `DogePQ/SegWitSign/v1` signer separation. Both D signatures must authorize the same spend digest.
+4. Enforce the [shared verification budget](#shared-verification-budget) before signature verification, including both checks for policy D. Then verify every required signature.
 
 | Suite | Public key | Signature | Encoding |
 |---|---:|---:|---|
 | P-521 | 67 B | 132 B | Compressed SEC1, fixed-width r and s, low-S, SHA-512 over the signer digest |
 | SHRINCS | 48 B | 5,777 B stateless | Stateful length depends on the signature indicator |
 | Falcon-padded-1024 | 1,793 B | 1,280 B | Padded encoding only |
+
+### Shared verification budget
+
+The following proposed limits and SHRINCS charges come from prototype `a932417e9`. These integer units constrain validation work independently of fees, transaction weight, stripped size and legacy sigop limits. All existing limits remain in force.
+
+| Parameter | Units |
+|---|---:|
+| Maximum per input | 16,000 |
+| Maximum per transaction | 40,000 |
+| Maximum per block, shared across both deployments | 400,000 |
+| One stateful SHRINCS verification | 200 |
+| One stateless SHRINCS verification | 750 |
+
+For each native P2MR input, validate the encoding and sum the costs of every required signer. Select the SHRINCS charge from the validated indicator and length. Policy D adds the SHRINCS and Falcon charges. **Open before activation:** benchmark and fix the P-521 and Falcon charges, including the combined cost of policy D. An unspecified charge must never default to zero. These draft parameters are incomplete for deployment.
+
+Sum input costs within each transaction and transaction costs once per candidate block, starting from zero. Use checked 64-bit integer arithmetic. Reject malformed encodings, overflow or a total greater than the applicable limit. Equality is allowed. Charge the required work even on cache hits, independently of thread scheduling. Apply the same accounting in block validation and template construction. Check input and transaction limits for mempool admission.
+
+**Deployment boundary.** From `H_P`, the first DIP charges only native P2MR verifications. The reserved P2PKH witness remains opaque to first-DIP-only nodes. From `H_D`, DMB-aware nodes additionally charge each [DMB sweep](DIP-DMB.md#verification-budget) to the **same** transaction and block limits. DMB adds its legacy hashing charge at transaction scope. There is no separate 400,000-unit allowance for migration. The counter resets for each candidate block and adds no persistent state.
 
 ### P2PKH witness reservation
 
@@ -126,6 +144,8 @@ Default to stateless SHRINCS. A stateful signer must reserve each position durab
 ## Implementation and acceptance tests
 
 This is an unimplemented discussion draft. The prototype at `a932417e9` lacks the reservation and the four-policy restriction. Its existing witness version 2 rules alone are insufficient. Its mainnet-independent test features must not implicitly activate unrelated legacy script or finality changes. Preserve existing finality checks and explicitly specify any additional restrictions. A fixture must pass with an unmodified build of the eventual first-DIP release before scheduling DMB. Freeze suite identifiers, verifier revisions, byte-level digest vectors, cost limits and the deployment mechanism before activation. Test all four policies, missing D signatures, changed outputs, malformed keys, unknown clauses and extra siblings. Test the reservation at 3, 4, 8,192 and 8,193 bytes and on the wrong input. Exercise stripped and full peers, AuxPoW, compact blocks, pruning and reorganization across activation.
+
+Test exact limits and one unit above each limit, checked additions, mixed signature modes and both policy D signers. Repeat with warm and cold caches. For later DMB integration, test a block whose native and migration subtotals each fit but whose combined total exceeds the limit. Verify that first-DIP-only nodes still treat the reservation as opaque.
 
 ## References
 
