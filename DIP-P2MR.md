@@ -285,6 +285,23 @@ A new tip made both RPCs use the new previous block on the next request. After a
 
 All five local regtest runs passed level-4 `VerifyDB`. They used in-process RPC calls and synthetic parent blocks. They did not test live pools, HTTP, peer relay or concurrent miners.
 
+#### Three-node P2P tests
+
+Four local regtest runs used three independent `dogecoind` processes. Each had its own chainstate and mempool. After a shared history through 2,098, only one node received each new block or transaction by RPC. The others used TCP. P2MR activated at 2,100 and DMB at 2,200 in the experimental builds.
+
+**Legacy witness conflict.** With default regtest settings, legacy Core `13ab626ec` [advertised](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/init.cpp#L1633-L1642) `NODE_WITNESS` (services `0x0d`). It received the full block at 2,100, rejected it with `unexpected-witness` and disconnected. This happened even though the old SegWit deployment had never activated.
+
+With `-bip9params=segwit:0:0`, the same legacy binary advertised `0x05` and received stripped blocks. Setting the old timeout to zero before copying the regtest settings also worked. The runtime option fixed the service advertisement in this test. It still missed the later settings in the [continuous signalling test](#one-segwit-activation).
+
+| Stored block | Legacy without `NODE_WITNESS` | P2MR-only | DMB |
+|---|---:|---:|---:|
+| First P2MR block | 228 bytes | 264 bytes | 264 bytes |
+| Native spend and DMB sweep | 670 bytes | 2,229 bytes | 2,229 bytes |
+
+All three nodes agreed on each block hash. The P2MR-only node refused to relay the standalone sweep but forwarded its block to legacy. Both upgraded nodes advertised `0x0d`. Wallets therefore need another way to [find peers that relay sweeps](DIP-DMB.md#finding-dmb-peers).
+
+After a one-block reorg, DMB restored both spends to its mempool. After a 12-block reorg removed the record, it kept only the native spend. A 107-block reorg crossed both activations. The native spend needed resubmission. All three nodes then agreed at 2,207. Across the three compatible runs, all 21 level-4 `verifychain` checks passed. These tests used one DMB node and did not test public peer discovery.
+
 ## Wallet safety
 
 Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.

@@ -134,6 +134,10 @@ This rule needs no new permanent index. It cannot prevent a wallet from reusing 
 
 The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this witness format as opaque data. DMB then adds restrictions. Every valid DMB block must still pass the earlier rules for the same parent. A P2MR-only peer may decline to relay the transaction. Validators must include witness and branch context in cache decisions.
 
+### Finding DMB peers
+
+**A wallet cannot tell from `NODE_WITNESS` alone whether a peer will relay a sweep.** The P2MR-only and DMB nodes advertised the same services. A wallet should send its sweep through a node known to support DMB relay. A separate service flag could help wallets find such peers. This draft assigns no flag. A peer can still decline a transaction under its local policy.
+
 ### Older commitment preference
 
 A node may apply this optional relay rule after activation. Miners can still include a different valid sweep.
@@ -355,6 +359,31 @@ The local RPC fix checked the previous block hash, the processing result and the
 
 All five runs passed level-4 `VerifyDB`. They used in-process RPC calls and synthetic parent blocks. They did not test live pools, HTTP, peer relay or concurrent miners.
 
+#### Three-node P2P tests
+
+Four local regtest runs used separate legacy, P2MR-only and DMB processes. Each had its own mempool and chainstate. After height 2,098, only one node received each new block or transaction by RPC. The others used TCP. P2MR activated at 2,100 and DMB at 2,200 in the experimental builds.
+
+Default legacy regtest advertised `NODE_WITNESS`, rejected the full block at 2,100 with `unexpected-witness` and disconnected. The other three runs disabled that advertisement and legacy received stripped blocks. See the [P2MR test settings](DIP-P2MR.md#three-node-p2p-tests) for the limits of the runtime option.
+
+| Test | Legacy | P2MR-only | DMB |
+|---|---|---|---|
+| Ordinary payment before DMB | Sent | Accepted | Accepted |
+| Same payment when DMB became active for the next block | Kept | Kept | Removed |
+| Native P2MR spend | Rejected | Accepted | Sent |
+| Standalone sweep with a P2MR output | Rejected when connected directly | Rejected | Accepted locally |
+| Block containing both spends | Accepted stripped | Accepted and forwarded | Accepted full |
+
+When P2MR-only was the only link between DMB and legacy, the sweep stopped there. With all three connected directly, legacy rejected the 348-byte stripped transaction with `scriptpubkey`. P2MR-only rejected the 1,227-byte full transaction with `migration-policy`. The tests used only one DMB node. Direct relay between DMB nodes and automatic [peer discovery](#finding-dmb-peers) remain untested.
+
+| Blocks disconnected | Result |
+|---:|---|
+| 1 | DMB restored both spends. P2MR-only restored only the native spend. |
+| 12 | The record disappeared. DMB removed the sweep and kept the native spend. |
+| 1 on the earlier nodes | At 2,204, both earlier nodes accepted a P2PKH spend with a P2PKH output. DMB rejected the block with `migration-frame` and stayed at 2,203. All three selected a valid branch with more work at 2,205. Their mempools still differed. |
+| 107 | Both activations rolled back. The new branch recreated the funding coin. After resubmission, all three accepted the native spend in block 2,207. |
+
+Across the three compatible runs, all 21 level-4 `verifychain` checks passed.
+
 ### Cross-DIP test vector
 
 Use mainnet genesis, PQKey bytes 00 through 2f from the policy B serialization example, one key, output index 0 and birth height 100. All values below use raw byte order. The synthetic PQKey tests serialization only. Verify the given S without requiring a fresh signing session to reproduce its bytes.
@@ -373,6 +402,7 @@ scriptPubKey = 6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39b
 
 ## Before activation
 
+- Test direct sweep relay between DMB nodes and check that wallets can find a relay path when some peers support only P2MR.
 - Finalize wire and signing vectors, verifier versions, deployment rules and costs. Test with a P2MR-only release, pruned nodes and reorganizations across both activations.
 - Test all three publication routes, the exact output ban, delay boundaries, wrong branches, malformed carriers and oversized recovery proofs.
 - Test singleton and repeated keys, alternative encodings, changed networks, missing signers, invalid signatures, swapped first coins, wrong birth heights and duplicate spends.
