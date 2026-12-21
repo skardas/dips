@@ -262,6 +262,28 @@ Each product counts sweeps × inputs. Sweeps use stateful signing unless marked 
 
 Budget failures ran zero signature checks. For diagnosis only, disabling the two cost limits allowed full verification of one 663-input sweep in 99.60 ms (stateless 99.96 ms) and the last mixed block in 963.90 ms. These blocks remain invalid under the draft. Timings are examples on one machine, with no worst-case guarantee.
 
+### Two-stage soft fork tests
+
+In a separate local regtest experiment, P2MR activated at height 2,190 and DMB at 2,200. A miner included the record in the Dogecoin coinbase at 2,190. The sweep used two old keys, one MuSig2 approval and a SHRINCS payment signature.
+
+The legacy build accepted 40 of 40 candidates, the P2MR-only build accepted 36 and the DMB build accepted 30. Both earlier builds accepted all 30. The test chain did not signal for the old SegWit deployment.
+
+| Candidate at height 2,200 | P2MR-only | DMB |
+|---|---|---|
+| Valid sweep with a record from 2,190 | Accept | Accept |
+| Record from 2,191, only nine blocks old | Accept | Reject |
+| Invalid SHRINCS payment signature | Accept | Reject |
+| Ordinary P2PKH spend or a new P2PKH mining reward | Accept | Reject |
+| Valid sweep and a separate native P2MR spend | Accept | Accept |
+
+**Reorg.** The test switched branches manually across both activations. All 72 disconnects restored the expected coins. The replacement branch reached 2,200 without the original record. The DMB build rejected the old proof even though the height was the same.
+
+**Mempool.** Across 42 admission checks, two transitions needed explicit revalidation. An ordinary P2PKH spend stayed in the pool when DMB became active for the next block. A sweep stayed in the pool after rollback below DMB. Both failed when the test removed them and tried admission again. Nodes should repeat these checks automatically when the rules or anchor change.
+
+**Fee bump.** A stateless retry was larger. Raising the total fee from 1 to 1.5 DOGE failed because the fee per virtual byte fell. In a separate trial, raising it from 0.1 to 2 DOGE succeeded. These are test amounts. Wallets should price the full replacement before signing.
+
+**Legacy SegWit conflict.** With continuous signalling for the old SegWit deployment, legacy Core rejected stripped blocks with `bad-witness-nonce-size`. See the [P2MR compatibility results](DIP-P2MR.md#two-stage-soft-fork-tests). The tests used local builds and synthetic history. They did not cover live peer relay or automatic chain selection.
+
 ### Cross-DIP test vector
 
 Use mainnet genesis, PQKey bytes 00 through 2f from the policy B serialization example, one key, output index 0 and birth height 100. All values below use raw byte order. The synthetic PQKey tests serialization only. Verify the given S without requiring a fresh signing session to reproduce its bytes.

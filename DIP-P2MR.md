@@ -214,6 +214,24 @@ At 400,200 units, the prototype checked 2,000 signatures before rejecting the bl
 
 The test ran 150 full `ConnectBlock` calls across both builds and three verification modes. Timings are single samples. The test used synthetic regtest history and switched branches manually. It did not test peer relay, automatic chain selection or activation voting.
 
+### Two-stage soft fork tests
+
+A separate local regtest experiment activated P2MR at height 2,190 and DMB at 2,200. These heights were for testing only. Three builds checked the same 40 block hashes. The test chain did not signal for the old SegWit deployment.
+
+| Build | Block data received | Candidates accepted |
+|---|---|---:|
+| Legacy Core `13ab626ec` | Witness data removed | 40 of 40 |
+| P2MR-only, based on `a932417e9` | Full block | 36 of 40 |
+| Same prototype with DMB checks | Full block | 30 of 40 |
+
+Both earlier builds accepted every block the DMB build accepted. The P2MR-only build checked the reserved witness format but left the proof to DMB. Four checks failed before `ConnectBlock`, leaving 116 full calls.
+
+**Legacy SegWit conflict.** In a separate run, continuous signalling for the old deployment caused legacy Core to reject stripped blocks with `bad-witness-nonce-size`. The [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3164) read the old deployment state even though `IsWitnessEnabled` returned false. Regtest and mainnet use different timeouts. Check each network's activation history before rollout.
+
+**Reorg and mempool.** The test switched branches manually across both activations. All 72 disconnects restored the expected coins. Pending transactions could remain in the mempool after the rules changed. The test removed them and checked admission again. A release should do this automatically and recheck dependent transactions and mining templates.
+
+**Fee bumps.** The P2MR-only build rejected a sweep from its mempool but accepted the block containing it. On the DMB build, a larger stateless replacement needed a higher fee per virtual byte. See the [DMB test examples](DIP-DMB.md#two-stage-soft-fork-tests). The experiment did not test live peer relay or automatic chain selection.
+
 ## Wallet safety
 
 Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
