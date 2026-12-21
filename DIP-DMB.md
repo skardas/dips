@@ -276,13 +276,31 @@ The legacy build accepted 40 of 40 candidates, the P2MR-only build accepted 36 a
 | Ordinary P2PKH spend or a new P2PKH mining reward | Accept | Reject |
 | Valid sweep and a separate native P2MR spend | Accept | Accept |
 
-**Reorg.** The test switched branches manually across both activations. All 72 disconnects restored the expected coins. The replacement branch reached 2,200 without the original record. The DMB build rejected the old proof even though the height was the same.
-
-**Mempool.** Across 42 admission checks, two transitions needed explicit revalidation. An ordinary P2PKH spend stayed in the pool when DMB became active for the next block. A sweep stayed in the pool after rollback below DMB. Both failed when the test removed them and tried admission again. Nodes should repeat these checks automatically when the rules or anchor change.
+The first test restored the expected coins in all 72 disconnects. Two pending transactions needed manual checks. A legacy payment stayed after DMB activated, and a sweep stayed after DMB turned off. Both failed when submitted again.
 
 **Fee bump.** A stateless retry was larger. Raising the total fee from 1 to 1.5 DOGE failed because the fee per virtual byte fell. In a separate trial, raising it from 0.1 to 2 DOGE succeeded. These are test amounts. Wallets should price the full replacement before signing.
 
-**Legacy SegWit conflict.** With continuous signalling for the old SegWit deployment, legacy Core rejected stripped blocks with `bad-witness-nonce-size`. See the [P2MR compatibility results](DIP-P2MR.md#two-stage-soft-fork-tests). The tests used local builds and synthetic history. They did not cover live peer relay or automatic chain selection.
+#### One SegWit activation
+
+DMB uses the witness rules already active under P2MR. Use the same `IsWitnessEnabled` check for block validation and coinbase witness commitments. With the old SegWit bit always on, legacy Core rejected the stripped block at 2,190 with `bad-witness-nonce-size`. On a fresh regtest chain, setting the old timeout to zero before copying network settings fixed the conflict. Changing it at runtime missed two copies. Mainnet and testnet already used zero in the tested revision. See the [P2MR compatibility results](DIP-P2MR.md#one-segwit-activation).
+
+#### Automatic mempool checks
+
+The follow-up prototype used two existing Core functions. These checks need no new permanent index.
+
+1. **When the rules change**, `UpdateTip` checks pending transactions against the rules for the next block. It checks the migration witness format and output rules, then removes invalid entries and their descendants. This assumes P2MR-only nodes refuse to relay unverified sweeps.
+2. **After a reorg**, `removeForReorg` checks the record, Merkle proof, first coin's creation height and delay on the new branch. Do this even if DMB stays active. Only an unchanged sweep already verified under DMB can reuse its signature results during cleanup.
+
+For example, the next block moved from 2,201 back to 2,200. The regtest delay was 10 blocks. We tested each record separately.
+
+| Record height | Before rollback | After rollback | Mempool result |
+|---|---:|---:|---|
+| 2,190 | 11 blocks | 10 blocks | Keep the sweep |
+| 2,191 | 10 blocks | 9 blocks | Remove the sweep |
+
+At DMB activation, a legacy payment and its child left the pool. An independent P2MR spend stayed. Disconnecting a block with a confirmed replacement returned the replacement to the pool. Rolling back below DMB removed a pending sweep but kept the P2MR spend. On another branch at 2,200, the record was missing. The node rejected the old proof both in a block and on fresh mempool admission.
+
+With old signalling off and again with it on, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. All 156 disconnects across the three builds and two histories were clean. The test selected branches manually and ran cleanup after each disconnect. It did not test batched cleanup, automatic chain selection, live peer relay or mining templates.
 
 ### Cross-DIP test vector
 

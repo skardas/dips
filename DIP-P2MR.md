@@ -226,9 +226,29 @@ A separate local regtest experiment activated P2MR at height 2,190 and DMB at 2,
 
 Both earlier builds accepted every block the DMB build accepted. The P2MR-only build checked the reserved witness format but left the proof to DMB. Four checks failed before `ConnectBlock`, leaving 116 full calls.
 
-**Legacy SegWit conflict.** In a separate run, continuous signalling for the old deployment caused legacy Core to reject stripped blocks with `bad-witness-nonce-size`. The [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3164) read the old deployment state even though `IsWitnessEnabled` returned false. Regtest and mainnet use different timeouts. Check each network's activation history before rollout.
+The first test used manual mempool checks. All 72 block disconnects restored the expected coins, but some pending transactions stayed in the pool after the rules changed. The follow-up tests below added automatic checks.
 
-**Reorg and mempool.** The test switched branches manually across both activations. All 72 disconnects restored the expected coins. Pending transactions could remain in the mempool after the rules changed. The test removed them and checked admission again. A release should do this automatically and recheck dependent transactions and mining templates.
+#### One SegWit activation
+
+Use `IsWitnessEnabled` for both block checks and the coinbase witness commitment. P2MR turns on SegWit. DMB uses it later. The prototype stopped creating witness commitments just because the old SegWit timeout was nonzero.
+
+With continuous signalling for the old SegWit bit, legacy Core rejected the stripped block at 2,190 with `bad-witness-nonce-size`. Its [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3163) still read the old deployment state even when `IsWitnessEnabled` returned false.
+
+Mainnet and testnet already set the old timeout to zero in this revision. For a fresh regtest chain, the legacy test build set it to zero **before** [copying the settings](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430). The runtime override missed the copies used from heights 10 and 20. Only the early change fixed the rejection in this test. Upgrading a new node cannot change the rules an old peer enforces.
+
+#### Automatic mempool checks
+
+In the prototype, `UpdateTip` compares the rules for the next block before and after a tip change. It skips the extra scan if the rules stay the same. When P2MR turns on or off, it removes transactions with witness data, witness inputs or outputs, or P2SH inputs, along with their descendants. This simple policy may require wallets to rebroadcast some valid transactions.
+
+| Follow-up test | Result |
+|---|---|
+| Activate P2MR, then activate it again on another branch | An ordinary P2PKH payment stayed in the pool both times |
+| Activate DMB | A legacy payment and its child left the pool. An independent P2MR spend stayed |
+| Roll back below DMB, then below P2MR | The sweep left first. The native spend left when P2MR turned off |
+
+We tested two histories, one with the old bit always off and one with it always on. In each, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. Unmodified legacy rules gave the same result with the bit off. All 156 disconnects across the three builds and two histories restored the expected coins.
+
+See [DMB reorg checks](DIP-DMB.md#automatic-mempool-checks) for a rollback that kept both rules active. The test selected branches manually and ran cleanup after each disconnect. It did not test batched cleanup or mining templates.
 
 **Fee bumps.** The P2MR-only build rejected a sweep from its mempool but accepted the block containing it. On the DMB build, a larger stateless replacement needed a higher fee per virtual byte. See the [DMB test examples](DIP-DMB.md#two-stage-soft-fork-tests). The experiment did not test live peer relay or automatic chain selection.
 
