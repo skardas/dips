@@ -238,7 +238,7 @@ Mainnet and testnet already set the old timeout to zero in this revision. For a 
 
 #### Automatic mempool checks
 
-In the prototype, `UpdateTip` compares the rules for the next block before and after a tip change. It skips the extra scan if the rules stay the same. When P2MR turns on or off, it removes transactions with witness data, witness inputs or outputs, or P2SH inputs, along with their descendants. This simple policy may require wallets to rebroadcast some valid transactions.
+In the revised prototype, `UpdateTip` checks whether the witness rules for the next block have changed. When P2MR turns on or off, it removes transactions with witness data, witness inputs or outputs, or P2SH inputs, along with their descendants. This simple policy may require wallets to rebroadcast some valid transactions.
 
 | Follow-up test | Result |
 |---|---|
@@ -248,9 +248,23 @@ In the prototype, `UpdateTip` compares the rules for the next block before and a
 
 We tested two histories, one with the old bit always off and one with it always on. In each, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. Unmodified legacy rules gave the same result with the bit off. All 156 disconnects across the three builds and two histories restored the expected coins.
 
-See [DMB reorg checks](DIP-DMB.md#automatic-mempool-checks) for a rollback that kept both rules active. The test selected branches manually and ran cleanup after each disconnect. It did not test batched cleanup or mining templates.
+See [DMB reorg checks](DIP-DMB.md#automatic-mempool-checks) for a rollback that kept both rules active. These earlier tests selected branches manually and ran cleanup after each disconnect.
 
-**Fee bumps.** The P2MR-only build rejected a sweep from its mempool but accepted the block containing it. On the DMB build, a larger stateless replacement needed a higher fee per virtual byte. See the [DMB test examples](DIP-DMB.md#two-stage-soft-fork-tests). The experiment did not test live peer relay or automatic chain selection.
+**Fee bumps.** The P2MR-only build rejected a sweep from its mempool but accepted the block containing it. On the DMB build, a larger stateless replacement needed a higher fee per virtual byte. See the [DMB test examples](DIP-DMB.md#two-stage-soft-fork-tests).
+
+#### ActivateBestChain tests
+
+In four runs from regtest genesis, the local Core prototype selected the chain automatically. The test activated P2MR at 2,100 and DMB at 2,200 or 2,180. Core kept the first branch at equal work and switched when a valid branch had more work. When a branch with more work contained an invalid DMB proof, Core returned to the previous valid tip. Each run reached 2,205 and passed two level-4 `VerifyDB` checks.
+
+A three-block reorg exposed a problem. DMB briefly turned off as Core disconnected blocks. Checking DMB at every intermediate tip dropped a valid sweep even though its record survived. The revised prototype keeps witness checks in `UpdateTip` and checks DMB at the end of each `ActivateBestChainStep`. The sweep stayed in the mempool and the next template without a rebroadcast. See the [DMB reorg results](DIP-DMB.md#activatebestchain-tests).
+
+A 105-block reorg crossed both activations and removed the native spend's funding block. The new branch recreated the coin. The wallet had to send the transaction again. Core then accepted and mined it.
+
+#### Mining payouts and templates
+
+P2MR alone allows P2PKH mining rewards. **Before DMB activates, miners and pools must configure a valid Dogecoin reward script**, such as a P2MR script they control. Check every coinbase output against the rules for the next block. A P2PKH payout made `CreateNewBlock` fail after DMB activation. Core did not choose a replacement address.
+
+Across the four runs, 57 template checks passed. The first P2MR template included a witness commitment. With witness mining enabled, Core included both a native spend and a DMB sweep. With it disabled, Core included neither. The tests used small mempools and did not cover AuxPoW mining, live peer relay or RPC template caching.
 
 ## Wallet safety
 

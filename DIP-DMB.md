@@ -46,7 +46,7 @@ Let `H_P` be the first P2MR block and `H_D` the first DMB block. Neither height 
 
 - **Before enforcement**, allow at least one delay period for preparation. P2PKH payments still work. Wallets may publish records. Move receiving, change and mining payouts to new addresses. Review refunds and pre-signed transactions.
 - **From enforcement**, reject every new exact P2PKH output, even zero-value outputs, change and Dogecoin coinbase rewards. Match only `76 a9 14 <20 bytes> 88 ac`. This rule also applies to transactions without P2PKH inputs. It excludes the AuxPoW parent coinbase and historical transactions in proofs.
-- **For every candidate block**, check activation, input coins and proofs on its own branch. Mempools and miners use the next height. Remove invalid entries and their descendants after a tip change.
+- **For every candidate block**, check activation, input coins and proofs on its own branch. Mempools and miners use the rules for the next block on the selected branch. See [automatic mempool checks](#automatic-mempool-checks).
 
 | Network | DELAY (blocks) | Rationale |
 |---|---:|---|
@@ -286,10 +286,11 @@ DMB uses the witness rules already active under P2MR. Use the same `IsWitnessEna
 
 #### Automatic mempool checks
 
-The follow-up prototype used two existing Core functions. These checks need no new permanent index.
+A reorg can briefly turn DMB off while Core disconnects blocks. Removing sweeps at each temporary tip can lose a valid payment. The revised prototype uses the following local policy. It needs no new permanent index.
 
-1. **When the rules change**, `UpdateTip` checks pending transactions against the rules for the next block. It checks the migration witness format and output rules, then removes invalid entries and their descendants. This assumes P2MR-only nodes refuse to relay unverified sweeps.
-2. **After a reorg**, `removeForReorg` checks the record, Merkle proof, first coin's creation height and delay on the new branch. Do this even if DMB stays active. Only an unchanged sweep already verified under DMB can reuse its signature results during cleanup.
+1. Keep P2MR witness checks in `UpdateTip`. At the end of each `ActivateBestChainStep`, check DMB if its activation state changed or the step disconnected any blocks. Use the selected tip while Core still holds `cs_main`.
+2. Check the migration witness format and output rules for the next block. Remove invalid transactions and their descendants. This assumes P2MR-only nodes refuse to relay unverified sweeps.
+3. After a reorg, run `removeForReorg` even if DMB stayed active. Recheck the record, Merkle proof, first coin's creation height and delay on the selected branch. Only an unchanged sweep already verified under DMB can reuse its signature results during cleanup.
 
 For example, the next block moved from 2,201 back to 2,200. The regtest delay was 10 blocks. We tested each record separately.
 
@@ -300,7 +301,30 @@ For example, the next block moved from 2,201 back to 2,200. The regtest delay wa
 
 At DMB activation, a legacy payment and its child left the pool. An independent P2MR spend stayed. Disconnecting a block with a confirmed replacement returned the replacement to the pool. Rolling back below DMB removed a pending sweep but kept the P2MR spend. On another branch at 2,200, the record was missing. The node rejected the old proof both in a block and on fresh mempool admission.
 
-With old signalling off and again with it on, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. All 156 disconnects across the three builds and two histories were clean. The test selected branches manually and ran cleanup after each disconnect. It did not test batched cleanup, automatic chain selection, live peer relay or mining templates.
+With old signalling off and again with it on, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. All 156 disconnects across the three builds and two histories were clean. These earlier tests selected branches manually.
+
+#### ActivateBestChain tests
+
+In four later runs from regtest genesis, the local Core prototype selected the chain automatically. P2MR activated at 2,100. DMB activated at 2,200 or, in the control runs, at 2,180. The record was in block 2,190. These heights were for testing only.
+
+| Blocks disconnected | Result with the revised checks |
+|---:|---|
+| 1 | The confirmed replacement sweep and a native P2MR spend returned to the mempool and the next template. |
+| 3 | The record survived. Both transactions stayed in the pool and template without a rebroadcast. |
+| 13 | The record disappeared. Core removed the sweep, kept the native spend and rejected the old proof on resubmission. |
+| 105 | Both activations and the native funding block rolled back. The new branch recreated the coin. The native spend needed a rebroadcast and was then mined. |
+
+In the three-block test, Core rolled back from 2,201 to 2,198 before selecting the branch ending at 2,202. With activation at 2,200, the earlier code dropped the sweep. The identical sweep passed when sent again. With activation at 2,180, DMB stayed active and both versions kept it.
+
+Core kept the first branch at equal work and switched to a valid branch with more work. A competing branch with more work but an invalid proof failed validation. Core restored the previous valid tip. Each run reached 2,205 and passed two level-4 `VerifyDB` checks.
+
+#### Mining payouts and templates
+
+**Before the first DMB block, miners and pools must replace any P2PKH Dogecoin payout** with a valid script they control, such as P2MR. Check every Dogecoin coinbase output before building the next template, including after a reorg. The ban does not apply to the AuxPoW parent coinbase.
+
+The same P2PKH reward worked before activation. After activation, `CreateNewBlock` failed with `migration-frame` and did not select another address. With a valid payout, the first DMB template excluded the legacy payment and its child but kept the independent P2MR spend.
+
+Across the four runs, 57 template checks passed. The tests used small mempools and did not cover AuxPoW mining, live peer relay or RPC template caching.
 
 ### Cross-DIP test vector
 
