@@ -40,7 +40,7 @@ Each column shows a different address. To change policy, spend the coins to a ne
 
 ### Deployment boundary
 
-Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four P2MR policies and the reservation below together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
+Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four initial policies, the [leaf version rules](#future-leaf-versions) and the P2PKH witness reservation together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
 
 | Candidate block | Native P2MR | Ordinary P2PKH spending | Reserved P2PKH witness |
 |---|---|---|---|
@@ -48,7 +48,7 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 | From `H_P` until any later DMB activation | Four policies enforced | Still valid | Optional and opaque |
 | At and after a separately approved DMB activation | Same four policies | Subject to [DMB](DIP-DMB.md) | Mandatory for covered spends |
 
-Wallets must wait for activation before sending funds to P2MR. No address or software update retroactively changes an existing output’s policy.
+Wallets must wait for activation before sending funds to P2MR. Later leaf activations leave policies A through D unchanged.
 
 ### Witness container
 
@@ -72,7 +72,7 @@ The output has the same shape for all policies. At spend time the node checks th
 
 ### Single-leaf commitment
 
-The following draft encoding narrows the experimental SegWit P2MR parser. Hex constants denote bytes. `V(x)` means canonical CompactSize byte length followed by x. Tags are ASCII. Hashes use raw bytes.
+Policies A through D use leaf version `d2` and the encoding below. Hex constants denote bytes. `V(x)` means canonical CompactSize byte length followed by x. Tags are ASCII. Hashes use raw bytes.
 
 ```text
 T(tag, x)     = SHA256(SHA256(tag) || SHA256(tag) || x)
@@ -93,11 +93,34 @@ K = 37da5d10f981e8534e79960bd34ff16c60eac9d09c19ba7d52f06947b694acdb
 R = 4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca
 ```
 
+### Future Leaf Versions
+
+A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2` and reserves the even versions from `d4` through `fe`. Reject all other versions.
+
+**Example — 2-of-3 SHRINCS.** Suppose a later soft fork activates `d4` for this rule. Alice, Bob and Carol each have a different SHRINCS key. Their wallet creates one address that commits to all three keys and requires two signatures.
+
+| Who signs the same payment? | Result after activation |
+|---|---|
+| Alice and Bob, Alice and Carol, or Bob and Carol | Accept if both signatures are valid |
+| Alice alone, even if she signs twice | Reject |
+
+The node checks two distinct key positions and both signatures. Two stateless signatures cost 1,500 units under the current budget. This example does not assign or activate `d4`.
+
+**Do not use a reserved version before activation.** Anyone who knows the leaf body can satisfy the root check without a signature. Wallets must wait for activation before issuing an address for that version. A sender cannot tell the version from the address alone.
+
 ### Spend verification
 
-The proposed stack, in serialization order, is `[hash_type, signer_items…, body, control, optional_annex]`. The one-byte control is `d3`, the prototype’s required low bit combined with leaf version `d2`. It contains no sibling hashes. An optional final annex begins with `50`, is signed, and is nonstandard for relay. No item may exceed 8,192 bytes.
+Apply these checks to every P2MR input in both the budget pass and spend verification.
 
-1. Require the native program and empty scriptSig. Parse the stack exactly. Check depth zero, the allowed clause list and the recomputed root.
+1. Require the native program, an empty scriptSig and witness items of at most 8,192 bytes each. If the stack has at least three items and the last starts with `50`, set it aside as the annex. An annex is nonstandard for relay.
+2. Require at least two remaining items. The last two are the body and a one-byte control. No sibling hashes are allowed. Require an odd control byte and clear its low bit to get the leaf version. For example, `d3` selects `d2` and `d5` selects `d4`.
+3. Check that `T("TapLeaf", version || V(body))` equals the output root. Changing the version changes the root.
+4. Determine activation from the candidate block’s parent. For a reserved, inactive version, skip interpretation of the body and arguments. Charge zero signature units and treat the spend as nonstandard for relay. All common block and transaction rules still apply.
+5. For an active version, enforce its own rules and shared budget. Reject any failure. This lets upgraded nodes add checks while earlier nodes still accept valid spends.
+
+For `d2`, require the stack `[hash_type, signer_items…, body, control, optional_annex]` in serialization order.
+
+1. Parse the body and require one of the four allowed clause lists.
 2. Require one signer item per clause in order. Each contains key index `00`, the public key and signature. Enforce the suite lengths and match each key commitment. Reject trailing data.
 3. For the initial draft use full-transaction signing with an empty hash-type item. Bind the genesis hash, transaction version, locktime, ordered input outpoints, amounts, previous scripts, sequences, outputs, input index, root, leaf and any annex. Use the prototype’s `DogePQ/SegWitSpend/v1` digest and `DogePQ/SegWitSign/v1` signer separation. Both D signatures must authorize the same spend digest.
 4. Enforce the [shared verification budget](#shared-verification-budget) before signature verification, including both checks for policy D. Then verify every required signature.
@@ -122,7 +145,7 @@ Nodes limit signature work as well as transaction size. These draft limits apply
 | One stateful SHRINCS verification | 200 |
 | One stateless SHRINCS verification | 750 |
 
-For each input, add the cost of every required signature. Read the SHRINCS mode from its indicator and check its length. Reject unknown suites.
+For each active leaf, add the cost of every required signature. Read the SHRINCS mode from its indicator and check its length. Reject unknown suites.
 
 **Example.** Policy D costs 200 + 350 = **550 units** with stateful SHRINCS or 750 + 350 = **1,100 units** with stateless SHRINCS. Two inputs using the second option cost 2,200 units. Creating the output costs no signature units.
 
@@ -135,7 +158,7 @@ Let `H_D` be the first block enforcing DMB. From `H_P`, count native P2MR spends
 Before executing or queuing **any** transaction signature check for a candidate block, including legacy checks, verify that the entire block fits the active limits. Reject immediately on failure. The limits determine consensus validity. This ordering lets a validator reject an excess in the last transaction before spending CPU on earlier signatures.
 
 1. Start at zero. Skip the coinbase input and include its outputs in the temporary view under the usual maturity rules. Resolve spent outputs in transaction order from the parent UTXO view and a temporary record of outputs created and spent earlier in the block. Reject missing, forward or already spent inputs. Classify each spend by the actual previous script. Witness bytes alone cannot establish the spending policy.
-2. Check the framing and lengths needed to calculate costs. For P2MR, read the permitted clause list and signer encodings, including both D signers. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
+2. Check the framing and lengths needed to calculate costs. For P2MR, apply the [version checks](#spend-verification) first. For `d2`, count every required signer, including both for policy D. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
 3. Reject a total above 400,000. If the pass succeeds, run all ordinary and activated checks against the same block and parent, including leaf commitments and signatures. Do not add the charges a second time. Discard temporary accounting on every exit. No persistent index is required.
 
 **Mixed block example.** Ten 600-input DMB sweeps cost 398,500 units in the [test case](DIP-DMB.md#connectblock-tests). Two stateful policy D spends bring the total to 399,600. A third raises it to 400,150. Reject that block before checking any signature.
@@ -177,8 +200,9 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 
 ## Before activation
 
-- The prototype lacks the reservation and the four-policy restriction. Finalize suite IDs, signature formats, digest test vectors, costs and deployment rules. Keep existing finality rules.
+- The prototype lacks the P2PKH witness reservation and the four-policy restriction. Finalize suite IDs, signature formats, digest test vectors, costs and deployment rules. Keep existing finality rules.
 - Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
+- Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
 - Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
 - Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
 
