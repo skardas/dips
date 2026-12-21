@@ -10,17 +10,20 @@
 | Deployment | First Dogecoin SegWit activation, together with P2MR |
 | Related proposal | [Doge Migration Bind](DIP-DMB.md), independently activated later |
 
-## Abstract
+## What changes?
 
-This proposal introduces segregated witness and Pay-to-Merkle-Root (P2MR) in one Dogecoin deployment. A recipient chooses a signing policy before receiving funds. Each address commits to one leaf and one policy. Existing P2PKH holders can continue spending normally or move their funds to P2MR.
+Dogecoin would activate SegWit and Pay-to-Merkle-Root (P2MR) together. SegWit carries signatures in a separate part of a transaction called the **witness**. P2MR lets the receiver choose which signatures will be needed to spend the coins.
 
-The first deployment reserves a narrowly defined witness field for a possible later migration rule. It neither requires a migration proof nor gives an ordinary P2PKH spend the protection described in the DMB proposal. P2MR remains usable if DMB never activates.
+Existing P2PKH addresses keep working. [DMB](DIP-DMB.md) would change those rules only if activated separately. P2MR can work on its own.
 
-## Motivation
+## Example payment
 
-Wallets and custodians need a way to select different signature schemes without changing the payment format for senders. The term “post-AI” describes the motivation for offering alternatives as computational capabilities evolve. It makes no claim of resistance to AI-assisted attacks. Policy A provides classical authentication only.
+1. Alice chooses policy D. Her wallet creates two independent keys and backs up both.
+2. Her wallet combines the two signing requirements into one record, called a **leaf**. Its 32-byte hash is the **root** in her address.
+3. Bob sends 10 DOGE to that address. He only needs the address.
+4. Alice spends the 10 DOGE. Her wallet reveals the leaf and signs the same payment with both keys. A node checks the root and both signatures. If either signature is missing, the spend fails.
 
-![Four independent single-leaf P2MR addresses. A uses P-521, B uses SHRINCS, C uses Falcon-1024 and D requires both SHRINCS and Falcon-1024.](p2mr-overview.png)
+## Choose one policy per address
 
 | Policy | Required on every spend | Wallet consequence |
 |---|---|---|
@@ -28,6 +31,10 @@ Wallets and custodians need a way to select different signature schemes without 
 | B | SHRINCS | One hash-based signing key. This is the root format used by DMB. |
 | C | Falcon-padded-1024 | One lattice-based signing key. |
 | D | SHRINCS **and** Falcon-padded-1024 | Generate independent keys. Losing either key without a usable backup locks the funds. |
+
+![Four independent single-leaf P2MR addresses. A uses P-521, B uses SHRINCS, C uses Falcon-1024 and D requires both SHRINCS and Falcon-1024.](p2mr-overview.png)
+
+Each column shows a different address. To change policy, spend the coins to a new address. Policy A is classical. The term “post-AI” describes the motivation for the proposal and gives no security guarantee.
 
 ## Specification
 
@@ -103,7 +110,7 @@ The proposed stack, in serialization order, is `[hash_type, signer_items…, bod
 
 ### Shared verification budget
 
-The following proposed limits and SHRINCS charges come from prototype `a932417e9`. These integer units constrain validation work independently of fees, transaction weight, stripped size and legacy sigop limits. All existing limits remain in force.
+Nodes limit signature work as well as transaction size. These draft limits apply alongside weight, stripped size and legacy signature operation limits.
 
 | Parameter | Units |
 |---|---:|
@@ -115,11 +122,13 @@ The following proposed limits and SHRINCS charges come from prototype `a932417e9
 | One stateful SHRINCS verification | 200 |
 | One stateless SHRINCS verification | 750 |
 
-For each native P2MR input, validate the encoding and sum the costs of every required signer. Select the SHRINCS charge from the validated indicator and length. Policy D requires both signatures. Charge **550 units** for stateful SHRINCS plus Falcon (200 + 350) or **1,100 units** for stateless SHRINCS plus Falcon (750 + 350). Apply no discount or separate policy D limit. Reject unknown suites. The charges are fixed across nodes and independent of measured execution time.
+For each input, add the cost of every required signature. Read the SHRINCS mode from its indicator and check its length. Reject unknown suites.
 
-Sum input costs within each transaction and transaction costs once per candidate block, starting from zero. Use checked 64-bit integer arithmetic. Reject malformed encodings, overflow or a total greater than the applicable limit. Equality is allowed. Charge the required work even on cache hits, independently of thread scheduling. Apply the same accounting in block validation and template construction. Check input and transaction limits for mempool admission.
+**Example.** Policy D costs 200 + 350 = **550 units** with stateful SHRINCS or 750 + 350 = **1,100 units** with stateless SHRINCS. Two inputs using the second option cost 2,200 units. Creating the output costs no signature units.
 
-**Deployment boundary.** From `H_P`, the first DIP charges only native P2MR verifications. The reserved P2PKH witness remains opaque to first-DIP-only nodes. From `H_D`, DMB-aware nodes additionally charge each [DMB sweep](DIP-DMB.md#verification-budget) to the **same** transaction and block limits. DMB adds its legacy hashing charge at transaction scope. There is no separate 400,000-unit allowance for migration. The counter resets for each candidate block and adds no persistent state.
+Use checked 64-bit sums. Reject overflow and totals above a limit. Equality passes. Charge the same amount on cache hits. Apply input and transaction limits to mempool entries and all limits to block templates and blocks.
+
+Let `H_D` be the first block enforcing DMB. From `H_P`, count native P2MR spends. Only after DMB activates do upgraded nodes also count the [DMB transaction cost](DIP-DMB.md#verification-budget). Both share **one block budget**.
 
 ### Block-wide budget precheck
 
@@ -129,47 +138,7 @@ Before executing or queuing **any** transaction signature check for a candidate 
 2. Check the framing and lengths needed to calculate costs. For P2MR, read the permitted clause list and signer encodings, including both D signers. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
 3. Reject a total above 400,000. If the pass succeeds, run all ordinary and activated checks against the same block and parent, including leaf commitments and signatures. Do not add the charges a second time. Discard temporary accounting on every exit. No persistent index is required.
 
-### Verification benchmarks
-
-These measurements inform the proposed charges. The harness used Core `13ab626ec` for serialization and weight, prototype `a932417e9` for spend digests and SHRINCS, and verifier code from `f71a82701` with OpenSSL 3 and liboqs `f4b96220` for P-521 and Falcon-padded-1024. It ran single-threaded on macOS arm64 with Apple Clang 21 and `-O3`, without a signature cache.
-
-Each transaction has one input, one P2MR output and no annex. The signature columns report the median and 95th percentile of 301 ten-check batch averages after warm-up. For D, each check verifies **both** signatures over separate signer digests derived from the same spend. The loop includes transaction construction, witness checks, leaf and digest computation and signature verification. It reports the median of five passes over the stated input count.
-
-| Policy | SHRINCS mode | Units | WU | Signature median (µs) | Signature p95 (µs) | Inputs per loop | Loop (ms) |
-|---|---|---:|---:|---:|---:|---:|---:|
-| A | — | 2,650 | 621 | 474.9 | 504.5 | 150 | 75.5 |
-| B | Stateful, depth 1 | 200 | 1,020 | 50.1 | 56.5 | 2,000 | 117.8 |
-| B | Stateful, depth 255 | 200 | 5,091 | 99.8 | 109.8 | 784 | 84.6 |
-| B | Stateless | 750 | 6,249 | 313.8 | 339.7 | 533 | 175.8 |
-| C | — | 350 | 3,497 | 64.1 | 80.7 | 1,142 | 88.0 |
-| D | Stateful, depth 1 | 550 | 4,132 | 110.5 | 123.2 | 727 | 93.0 |
-| D | Stateful, depth 255 | 550 | 8,203 | 161.1 | 178.6 | 487 | 86.9 |
-| D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 | 363 | 133.8 |
-
-**Calibration.** The 200-unit depth-one SHRINCS reference took about 50 µs. At four units per microsecond, rounding the first run’s P-521 and Falcon p95 times up to multiples of 50 units gives 2,050 and 350. Retaining the earlier experimental charges as floors keeps P-521 at 2,650 and raises Falcon from 125 to 350. Depth 255 was measured in a second run with the same charges.
-
-**Scope.** Reserve 4,000 WU for block overhead. The loop count is the smaller of `3,996,000 div WU` and `400,000 div units`, rounded down. Weight limits the two depth-255 rows. Packing multiple inputs into a transaction can change these counts. The harness rotated through 32 A fixtures, eight C fixtures and one per B and D mode. It rejected each independently corrupted D signature, a missing Falcon signer and a changed payment. Repeated checks of signed fixtures establish neither block acceptance nor a worst-case time for `ConnectBlock`. Before activation, repeat on slower ARM and x86-64 systems with distinct spends, mixed [DMB workloads](DIP-DMB.md#verification-benchmarks) and late failures in an integrated validator.
-
-### ConnectBlock benchmarks
-
-**Baseline before the block-wide precheck.** An experimental regtest build of Core `13ab626ec` checked the running budget one transaction at a time. It called `ConnectBlock` with `fJustCheck=false`, including script verification, UTXO cache updates and undo writes for accepted blocks. Each row reports seven serial runs after one warm-up on macOS arm64 with Apple Clang 21 and `-O3`. The separate `ContextualCheckBlock` call, including witness commitment and weight checks, took a median of 3.1–3.3 ms across profiles and is excluded below.
-
-Each product counts stateful DMB sweeps × distinct legacy inputs per sweep. D denotes a separate single-input policy D spend. Its mode refers to SHRINCS. Both modes also require Falcon. Weights include 940 WU of measured block and coinbase overhead.
-
-| Workload | Block WU | Required units | Result | Median (ms) | Range (ms) |
-|---|---:|---:|---|---:|---:|
-| 13 × 512 | 3,965,680 | 282,152 | Accept | 722.82 | 720.43–772.98 |
-| 13 × 512 + 3 stateless D | 3,993,763 | 285,452 | Accept | 723.84 | 722.84–758.74 |
-| 4 × 512 + 7 × 663 + 1 stateful D + 1 stateless D | 3,996,014 | 340,480 | Accept | 820.84 | 816.10–826.28 |
-| 10 × 663 | 3,946,170 | 360,020 | Accept | 854.10 | 847.75–891.59 |
-| 10 × 663 + 13 stateful D | 3,999,886 | 367,170 | Accept | 857.86 | 851.46–862.37 |
-| Same, invalid final Falcon signature | 3,999,886 | 367,170 | Reject | 854.91 | 845.29–882.45 |
-| 10 × 611 + 1 stateful D | 3,967,022 | 399,700 | Accept | 901.80 | 894.69–912.95 |
-| 10 × 611 + 2 stateful D | 3,971,154 | 400,250 | Reject | 899.17 | 893.30–1020.81 |
-
-The 611-input sweeps each have 190 outputs. Each costs 39,915 units. Adding the second D spend would raise the total from 399,700 to 400,250. The running counter stopped at 399,700 after most signatures had already been checked. The proposed precheck must reject that block before the first signature check. The invalid Falcon case fits the budget and still requires cryptographic validation.
-
-These are fixture-specific measurements with synthetic ancestors, an in-memory parent UTXO view and distinct signed inputs within each block. The highest valid median was **901.80 ms**. The experiment establishes no worst-case time bound or precheck speedup. Repeat with the precheck enabled, cold storage and parallel workers before activation.
+**Mixed block example.** Ten 600-input DMB sweeps cost 398,500 units in the [test case](DIP-DMB.md#connectblock-tests). Two stateful policy D spends bring the total to 399,600. A third raises it to 400,150. Reject that block before checking any signature.
 
 ### P2PKH witness reservation
 
@@ -181,23 +150,37 @@ Check the reservation against the complete spent-output vector. For a matching t
 
 Before DMB activates, the bytes after the prefix are opaque. Nodes enforce the framing, weight and block commitment only. Reserved items are nonstandard by default. Wallets must not broadcast migration proofs in this interval. A node implementing only this DIP must accept a later, otherwise valid DMB block without understanding the proof.
 
-## Rationale and compatibility
+**Why reserve this space now?** Standard BIP 141 rejects a nonempty P2PKH witness. This exception lets DMB add checks later by narrowing what nodes already accept. Without the exception, the proposed later deployment would require changing the witness format or the upgrade plan.
 
-Standard BIP 141 would reject this P2PKH witness. Introducing the reservation with Dogecoin’s first witness deployment lets a later soft fork restrict an already accepted set of transactions. The cost is a bounded opaque data field before enforcement. Reserving the field gives no wallet protection on its own.
+### Verification benchmarks
 
-Legacy peers receive stripped blocks. Upgraded peers check the full witness data. An older node can accept a stripped payment without evaluating the new policy. A soft-fork deployment requires evidence that every newly valid block still passes legacy validation in that view.
+Earlier single-input tests used the SHRINCS prototype at `a932417e9` and Core `13ab626ec` for transaction sizes. Each transaction had one P2MR output and no annex. Times below cover signatures only. The last column shows the 95th percentile across samples.
 
-## Wallet security and migration
+| Policy | SHRINCS mode | Units | Weight (WU) | Median (µs) | 95th percentile (µs) |
+|---|---|---:|---:|---:|---:|
+| A | None | 2,650 | 621 | 474.9 | 504.5 |
+| B | Stateful, depth 1 | 200 | 1,020 | 50.1 | 56.5 |
+| B | Stateful, depth 255 | 200 | 5,091 | 99.8 | 109.8 |
+| B | Stateless | 750 | 6,249 | 313.8 | 339.7 |
+| C | None | 350 | 3,497 | 64.1 | 80.7 |
+| D | Stateful, depth 1 | 550 | 4,132 | 110.5 | 123.2 |
+| D | Stateful, depth 255 | 550 | 8,203 | 161.1 | 178.6 |
+| D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 |
 
-Reconstruct the address from backed-up keys and policy before displaying it. For D, test recovery of both keys. Changing policy requires a spend to a new address. Ordinary migration reveals the legacy public key at broadcast and leaves a confirmation window.
+Native calibration used 200 units for about 50 µs of depth-one SHRINCS work. Rounding Falcon's 95th percentile up at that rate gives 350 units in steps of 50. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
 
-Default to stateless SHRINCS. A stateful signer must reserve each position durably before use and prevent rollback across devices and backups. If it cannot establish the current state, use stateless signing with a verified key or stop. Falcon signing requires independent side-channel review.
+## Wallet safety
 
-## Implementation and acceptance tests
+Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
 
-This is an unimplemented discussion draft. The prototype at `a932417e9` lacks the reservation and the four-policy restriction. Its existing witness version 2 rules alone are insufficient. Its mainnet-independent test features must not implicitly activate unrelated legacy script or finality changes. Preserve existing finality checks and explicitly specify any additional restrictions. A fixture must pass with an unmodified build of the eventual first-DIP release before scheduling DMB. Freeze suite identifiers, verifier revisions, byte-level digest vectors, cost limits and the deployment mechanism before activation. Test all four policies, missing D signatures, changed outputs, malformed keys, unknown clauses and extra siblings. Test the reservation at 3, 4, 8,192 and 8,193 bytes and on the wrong input. Exercise stripped and full peers, AuxPoW, compact blocks, pruning and reorganization across activation.
+Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save each reservation before signing and prevent reuse across backups and devices. If the position is uncertain, use stateless signing with a verified key or stop. Review Falcon signing for side channels.
 
-Test exact limits and one unit above each limit, checked additions, mixed signature modes and both policy D signers. Repeat with warm and cold caches. Instrument queue submissions and verifier calls. Both counts must be zero when the final transaction exceeds the block limit. Test an earlier same-block output, a forward reference and a duplicate spend. At exactly 400,000 units, require full verification and reject a bad final signature. For later DMB integration, test a block whose native and migration subtotals each fit but whose combined total exceeds the limit. Verify that first-DIP-only nodes still treat the reservation as opaque.
+## Before activation
+
+- The prototype lacks the reservation and the four-policy restriction. Finalize suite IDs, signature formats, digest test vectors, costs and deployment rules. Keep existing finality rules.
+- Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
+- Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
+- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
 
 ## References
 
