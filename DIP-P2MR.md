@@ -192,6 +192,28 @@ Earlier single-input tests used the SHRINCS prototype at `a932417e9` and Core `1
 
 Native calibration used 200 units for about 50 µs of depth-one SHRINCS work. Rounding Falcon's 95th percentile up at that rate gives 350 units in steps of 50. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
 
+### ConnectBlock tests
+
+Two local builds of the Dogecoin SegWit prototype (`a932417e9`) checked the same 25 candidate blocks. The earlier build treated `d4` as reserved. The upgraded build enforced [2-of-3 SHRINCS](#future-leaf-versions) from test height 2,200. This height and leaf assignment apply only to the experiment.
+
+**Compatibility.** The earlier build accepted all 13 blocks that the upgraded build accepted, plus eight others. Both rejected four. After activation, all three signing pairs passed. The upgraded build rejected a missing, repeated or invalid signature. Both builds rejected a wrong root.
+
+**Reorganization.** The test disconnected blocks 2,200 and 2,199 using the undo records on disk. It checked that the original coins returned, then connected another branch. The upgraded build accepted an unsigned opening at 2,199, rejected one at 2,200 and accepted a valid pair there. All 30 calls to `DisconnectBlock` restored the expected coin state.
+
+**Verification budget.** Each stateful 2-of-3 input cost 400 units. Each stateful policy B input cost 200 units.
+
+| Upgraded build | Units | Result |
+|---|---:|---|
+| One transaction with 100 threshold inputs | 40,000 | Pass |
+| One transaction with 101 threshold inputs | 40,400 | Reject |
+| One block with 999 threshold inputs and two policy B inputs | 400,000 | Pass |
+| Same block with an invalid final signature | 400,000 | Reject |
+| Same valid block plus one more policy B input | 400,200 | Reject |
+
+At 400,200 units, the prototype checked 2,000 signatures before rejecting the block in 121.89 ms. The [block-wide precheck](#block-wide-budget-precheck) rejected it in 3.94 ms with zero signature checks. With parallel verification enabled, it also queued zero jobs.
+
+The test ran 150 full `ConnectBlock` calls across both builds and three verification modes. Timings are single samples. The test used synthetic regtest history and switched branches manually. It did not test peer relay, automatic chain selection or activation voting.
+
 ## Wallet safety
 
 Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
