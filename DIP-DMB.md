@@ -147,6 +147,7 @@ A node may apply this optional relay rule after activation. Miners can still inc
 - Use a fresh migration key for each batch. Keep it separate from custody keys. Check that every old key has a spendable coin and that the full batch fits in stateless mode.
 - **Stateful signing** uses a numbered position. For a fresh key, durably close position zero before signing. Only one device may succeed. All devices and backups must respect the closed state.
 - **Stateless signing** needs no position. Use it for a new payment after a fee change, crash or uncertain state if the key is safe. Otherwise stop. This cannot repair previous reuse. Rebroadcasting identical bytes needs no new signature.
+- **A fee bump does not cancel the first sweep.** A miner may still confirm it. Only sign replacements if either payment is acceptable.
 - Keep all recovery data through possible reorganizations. Never reopen a position. Recheck the proof and maturity if the record moves. A lost first coin or changed birth height may require a new record. Publishing again after disclosure can be unsafe.
 
 | Prototype indicator | Signature | DMS2 item with a 539-byte proof |
@@ -324,7 +325,35 @@ Core kept the first branch at equal work and switched to a valid branch with mor
 
 The same P2PKH reward worked before activation. After activation, `CreateNewBlock` failed with `migration-frame` and did not select another address. With a valid payout, the first DMB template excluded the legacy payment and its child but kept the independent P2MR spend.
 
-Across the four runs, 57 template checks passed. The tests used small mempools and did not cover AuxPoW mining, live peer relay or RPC template caching.
+Across the four runs, 57 template checks passed. These four runs tested the block assembler directly.
+
+#### AuxPoW and RPC template cache tests
+
+Five further regtest runs tested mining RPCs with the experimental validation code. The handlers from Core `13ab626ec` omitted both pending witness spends. The SegWit prototype included the native spend and the sweep. Its `getblocktemplate` response listed `segwit_p2mr` but did not announce DMB. Pools should check the next block's rules and test the **actual Dogecoin coinbase** in proposal mode before sending work to miners.
+
+| Dogecoin reward after DMB activation | Test result |
+|---|---|
+| P2PKH | The proposal and AuxPoW job creation failed. The local fix gave a clear payout error. |
+| P2SH | The prototype mined the reward. This test only checked compatibility. |
+| Native P2MR | The proposal passed. A local fix let `createauxblock` read the address, reject a wrong-network address and mine the reward. |
+
+The synthetic parent block paid P2PKH. The Dogecoin block still passed. The payout ban applies only to Dogecoin outputs.
+
+**When the tip changes, request fresh work.** Both RPCs used the new tip immediately on request. With the same tip after a mempool change, the first observed refresh was at 6 seconds for `getblocktemplate` and 61 seconds for `createauxblock`. These checks do not cancel older jobs.
+
+| Event | Observed result |
+|---|---|
+| One block disconnected | Both fresh templates included the confirmed sweep and native spend again. |
+| Twelve blocks disconnected | The record disappeared. Both templates kept only the native spend. |
+| Old proposal submitted to `getblocktemplate` | The node returned `inconclusive-not-best-prevblk`. This request did not clear the AuxPoW cache. |
+| Old AuxPoW job submitted before refresh | At activation and after both reorgs, `submitauxblock` returned `true` but none of the three blocks joined the active chain. |
+| Same jobs submitted after refresh | The node returned `block hash unknown`. |
+
+The local RPC fix checked the previous block hash, the processing result and the validation callback. It returned `false` for all three old tips. Pools should still verify that the block joined the active chain.
+
+**Fee bump example.** The mempool replaced sweep A with a higher-fee sweep B. A miner already had a job containing A. Both jobs used the same previous block. Even after the node issued a new job with B, the miner confirmed A at height 2,200. A wallet must allow for either sweep to confirm.
+
+All five runs passed level-4 `VerifyDB`. They used in-process RPC calls and synthetic parent blocks. They did not test live pools, HTTP, peer relay or concurrent miners.
 
 ### Cross-DIP test vector
 

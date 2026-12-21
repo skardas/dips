@@ -264,7 +264,26 @@ A 105-block reorg crossed both activations and removed the native spend's fundin
 
 P2MR alone allows P2PKH mining rewards. **Before DMB activates, miners and pools must configure a valid Dogecoin reward script**, such as a P2MR script they control. Check every coinbase output against the rules for the next block. A P2PKH payout made `CreateNewBlock` fail after DMB activation. Core did not choose a replacement address.
 
-Across the four runs, 57 template checks passed. The first P2MR template included a witness commitment. With witness mining enabled, Core included both a native spend and a DMB sweep. With it disabled, Core included neither. The tests used small mempools and did not cover AuxPoW mining, live peer relay or RPC template caching.
+Across the four runs, 57 template checks passed. The first P2MR template included a witness commitment. With witness mining enabled, Core included both a native spend and a DMB sweep. With it disabled, Core included neither. These four runs used small mempools and tested the block assembler directly.
+
+#### AuxPoW and RPC template cache tests
+
+Both mining RPCs need witness support when P2MR activates. We tested the [getblocktemplate](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/rpc/mining.cpp#L357-L358) and [createauxblock](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/rpc/auxpow.cpp#L69-L70) handlers from Core `13ab626ec` with the experimental validation code. Both left out a pending native spend and a DMB sweep. The SegWit prototype included both.
+
+**Test the actual reward address.** After DMB activation, a block proposal with a native P2MR reward passed. The prototype's `createauxblock` still rejected the address because it only read Base58 addresses. A local change added P2MR decoding for the selected network. It mined a P2MR reward and rejected an address from another network. A P2PKH reward on the AuxPoW parent chain remained valid.
+
+With the same chain tip and a mempool change, the prototype checked the age of each template when a miner requested work.
+
+| RPC | Still cached at | Refreshed at |
+|---|---:|---:|
+| `getblocktemplate` | 5 seconds | 6 seconds |
+| `createauxblock` | 60 seconds | 61 seconds |
+
+A new tip made both RPCs use the new previous block on the next request. After a one-block reorg, both templates included the native spend and the sweep again. After a 12-block reorg removed the record, only the native spend remained.
+
+**Check the active chain before counting a reward.** Before the AuxPoW cache refreshed, `submitauxblock` returned `true` for three jobs built on old tips. None joined the active chain. The local fix checked the previous block hash, the processing result and the validation callback. It returned `false` for all three. A job that still builds on the current tip can win even after a [fee bump](DIP-DMB.md#auxpow-and-rpc-template-cache-tests).
+
+All five local regtest runs passed level-4 `VerifyDB`. They used in-process RPC calls and synthetic parent blocks. They did not test live pools, HTTP, peer relay or concurrent miners.
 
 ## Wallet safety
 
