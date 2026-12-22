@@ -104,6 +104,8 @@ Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes
 
 ### Canonical key list and joint authorization
 
+A sweep can use compressed keys (33 bytes), uncompressed keys (65 bytes) or both. Keep the original bytes for each P2PKH check and for the commitment. Only the MuSig2 signer list uses compressed points throughout.
+
 1. Read the public key bytes from every scriptSig. Sort in unsigned byte order and remove exact duplicates. This gives `K`. Keep the transaction inputs in their original order.
 2. Compute `M` using the full list. The first coin must be the one named by `A`. Read its creation height `birth` from the unspent coin. Require `0 ≤ birth < h`.
 3. For the signer list, parse each key under legacy secp256k1 rules. Compress each point to 33 bytes, sort again and remove duplicates. Apply untweaked [BIP 327 KeyAgg](https://bips.dev/327/) even for one key. Reject invalid keys or aggregation failure.
@@ -187,11 +189,11 @@ Let `n` count **all inputs**, including repeated keys. Let `O` be the byte lengt
 ```text
 L = 8 + CompactSizeLength(n) + 41 × n + O + 25 + 4
 Q = 200 for stateful SHRINCS or 750 for stateless SHRINCS
-J(n) = 50 + 17 × n
+J(n) = 50 + 24 × n
 DMB_cost = Q + J(n) + n × ((L + 511) div 512)
 ```
 
-Use checked 64-bit arithmetic. Integer division rounds down. The 8 bytes cover version and locktime. Each input contributes 41 bytes with an empty script. Add 25 bytes for the current P2PKH script and 4 for the hash type. Exclude scriptSigs and witness data.
+Charge the same 24 units per input for all key formats. Two inputs from one signer still count as two inputs. Use checked 64-bit arithmetic. Integer division rounds down. The 8 bytes cover version and locktime. Each input contributes 41 bytes with an empty script. Add 25 bytes for the current P2PKH script and 4 for the hash type. Exclude scriptSigs and witness data.
 
 ### Block-wide budget precheck
 
@@ -205,17 +207,20 @@ From `H_D`, include each sweep in the [same pass as P2MR](DIP-P2MR.md#block-wide
 
 **Start with 512 inputs per batch.** Check the actual transaction in stateless mode before publishing. One missing key can block the whole batch.
 
-For one P2MR output, `O = 44`. At 512 inputs, `L = 21,076` bytes. Round up to 42 chunks of 512 bytes per input. A stateless sweep costs `750 + 8,754 + 512 × 42 = 31,008` units.
+For one P2MR output, `O = 44`. At 512 inputs, `L = 21,076` bytes. Round up to 42 chunks of 512 bytes per input. A stateless sweep costs `750 + 12,338 + 512 × 42 = 34,592` units.
 
 | Inputs | Stateful units | Stateless units | Result under the draft budget |
 |---:|---:|---:|---|
-| 512 | 30,458 | 31,008 | Both fit |
-| 597 | 39,055 | 39,605 | Last size with stateless recovery |
-| 598 | 39,718 | 40,268 | Stateful only |
-| 602 | 39,982 | 40,532 | Last stateful size |
-| 663 | 47,323 | 47,873 | Both fail |
+| 512 | 34,042 | 34,592 | Both fit |
+| 560 | 39,450 | 40,000 | Last size with stateless recovery |
+| 561 | 39,520 | 40,070 | Stateful only |
+| 567 | 39,940 | 40,490 | Last stateful size |
+| 568 | 40,010 | 40,560 | Both fail |
+| 663 | 51,964 | 52,514 | Both fail |
 
-These are calculated limits for this output shape. With 148-byte inputs and the 539-byte proof, a 663-input stateless sweep weighs 399,816 WU. It fits the example 400,000 WU transaction policy but fails the separate verification limit. More outputs can raise both costs.
+These are calculated limits for one output. More outputs can raise the cost. Uncompressed keys add weight because they are longer. They leave `L` unchanged because the legacy signing message excludes the public keys.
+
+Check relay policy separately. In the [block tests](#connectblock-tests), a 663-input stateless sweep weighed 398,117 WU with compressed keys, 440,513 WU with mixed keys and 483,001 WU with uncompressed keys. Only the first fit the 400,000 WU standard transaction limit. All three exceeded the verification budget.
 
 ## Comparison with proposal #14 and limitations
 
@@ -249,39 +254,28 @@ The checks include sponsor signatures. DMB adds aggregation work even with a sin
 
 ## Calibration and tests
 
-### Joint verification
-
-On one arm64 Mac, the test sorted distinct compressed keys, parsed them, aggregated them and verified one Schnorr signature with libsecp256k1 0.6.0. Each size had five warm-ups and 61 measured runs.
-
-| Keys | Median (ms) | 95th percentile (ms) |
-|---:|---:|---:|
-| 1 | 0.060 | 0.060 |
-| 16 | 0.392 | 0.436 |
-| 512 | 12.484 | 13.094 |
-| 600 | 14.838 | 15.899 |
-| 663 | 16.249 | 21.984 |
-
-**Provisional pricing.** Earlier full DMB blocks took about 2.4–2.6 µs per unit. Using 2 µs per unit for added work gives 100 µs of fixed allowance plus 34 µs per input. At 663 keys, the allowance is 22.642 ms. This covers the sampled 95th percentile. The slowest sample took 33.0 ms. It uses a different scale from isolated native P2MR checks. At the native rate of four units per microsecond, even the median 512-key check alone would exceed 40,000 units. Review the relative prices on more hardware before activation. The choice affects capacity.
-
 ### ConnectBlock tests
 
-A temporary build of Dogecoin Core `13ab626ec` ran full `ConnectBlock` calls with undo writes, single-threaded script checks, synthetic ancestors and an in-memory parent coin view. The added rules cover these fixtures only. Stock Core does not implement either DIP. Times are medians of seven runs after one warm-up. They exclude the separate contextual block check.
+A local Dogecoin build based on `a932417e9` tested one sweep per block. It used synthetic regtest history, a coinbase proof with no Merkle siblings, inline script checks and undo writes. Each input used a different key. Mixed sweeps alternated formats, starting with a compressed key.
 
-Each product counts sweeps × inputs. Sweeps use stateful signing unless marked otherwise. D means a separate policy D spend.
+The first two timing columns cover full `ConnectBlock` calls after the contextual check. Each case had five warm-ups and 61 measured runs. The last column shows the higher of the two 95th percentiles for MuSig2 verification, including key normalization. This time is part of the full call.
 
-| Block | Units | Result | Median (ms) |
-|---|---:|---|---:|
-| 1 × 512 | 30,458 | Pass | 66.43 |
-| 1 × 512 stateless | 31,008 | Pass | 67.41 |
-| 1 × 663 | 47,323 | Reject transaction cost | 0.76 |
-| 1 × 663 stateless | 47,873 | Reject transaction cost | 0.73 |
-| 13 × 512 + 3 stateless D | 399,254 | Pass | 870.64 |
-| Same with invalid final Falcon signature | 399,254 | Reject signature | 863.74 |
-| 10 × 600 + 2 stateful D | 399,600 | Pass | 855.93 |
-| 10 × 600 + 3 stateful D | 400,150 | Reject block cost | 4.31 |
-| 4 × 512 + 7 × 663 + one D of each mode | 454,743 | Reject transaction and block costs | 5.28 |
+**The 663-input times are diagnostic only.** The test skipped the transaction cost limit to measure the full work. With the limit enabled, all 663-input cases stopped before signature checks.
 
-Budget failures ran zero signature checks. For diagnosis only, disabling the two cost limits allowed full verification of one 663-input sweep in 99.60 ms (stateless 99.96 ms) and the last mixed block in 963.90 ms. These blocks remain invalid under the draft. Timings are examples on one machine, with no worst-case guarantee.
+| Inputs | Legacy keys | Stateful median (ms) | Stateless median (ms) | Joint p95 (ms) |
+|---:|---|---:|---:|---:|
+| 512 | Compressed | 98.543 | 94.672 | 23.069 |
+| 512 | Uncompressed | 94.822 | 91.675 | 21.662 |
+| 512 | Mixed | 94.460 | 94.841 | 23.921 |
+| 663 | Compressed | 140.946 | 146.647 | 30.469 |
+| 663 | Uncompressed | 139.633 | 140.492 | 27.064 |
+| 663 | Mixed | 140.255 | 144.273 | 27.795 |
+
+**Why 24 units?** The test allowed 2 µs per unit for joint verification. The previous 17 units per input gave 17.508 ms at 512 inputs and 22.642 ms at 663. Both fell short. With a fixed charge of 50, 24 was the smallest whole number per input that covered every measured joint p95. It gives 24.676 ms and 31.924 ms. These estimates cover joint work only. Repeat the tests on more hardware and near the block limit before activation.
+
+**Replay with the new price.** The timing runs used the previous price. A separate build replayed each signed transaction once with `50 + 24 × n`. All six 512-input cases passed. All six 663-input cases exceeded 40,000 units. The replay checked decisions only.
+
+**Same key, two addresses.** A separate two-input test accepted both key formats in either order. When the same point appeared in both forms, the commitment kept both encodings and MuSig2 used one signer. Swapping the encodings between those inputs preserved the committed set but failed the legacy P2PKH checks.
 
 ### Two-stage soft fork tests
 

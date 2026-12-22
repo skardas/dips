@@ -153,6 +153,10 @@ Use checked 64-bit sums. Reject overflow and totals above a limit. Equality pass
 
 Let `H_D` be the first block enforcing DMB. From `H_P`, count native P2MR spends. Only after DMB activates do upgraded nodes also count the [DMB transaction cost](DIP-DMB.md#verification-budget). Both share **one block budget**.
 
+From `H_D`, a DMB sweep can mix 33-byte compressed and 65-byte uncompressed P2PKH keys. Keep the original bytes for P2PKH and the commitment. Only the [MuSig2 signer list](DIP-DMB.md#canonical-key-list-and-joint-authorization) combines different encodings of the same point.
+
+Charge **50 + 24 × n** units once per sweep for joint verification. Count all inputs in `n`, even when one key signs for several inputs. Add the SHRINCS and legacy hashing charges from the [DMB formula](DIP-DMB.md#verification-budget). Native P2MR spends pay no DMB charge.
+
 ### Block-wide budget precheck
 
 Before executing or queuing **any** transaction signature check for a candidate block, including legacy checks, verify that the entire block fits the active limits. Reject immediately on failure. The limits determine consensus validity. This ordering lets a validator reject an excess in the last transaction before spending CPU on earlier signatures.
@@ -161,7 +165,7 @@ Before executing or queuing **any** transaction signature check for a candidate 
 2. Check the framing and lengths needed to calculate costs. For P2MR, apply the [version checks](#spend-verification) first. For `d2`, count every required signer, including both for policy D. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
 3. Reject a total above 400,000. If the pass succeeds, run all ordinary and activated checks against the same block and parent, including leaf commitments and signatures. Do not add the charges a second time. Discard temporary accounting on every exit. No persistent index is required.
 
-**Mixed block example.** Ten 600-input DMB sweeps cost 398,500 units in the [test case](DIP-DMB.md#connectblock-tests). Two stateful policy D spends bring the total to 399,600. A third raises it to 400,150. Reject that block before checking any signature.
+**Mixed block example.** A stateful DMB sweep with 560 inputs and one P2MR output costs 39,450 units. Ten such sweeps cost 394,500. Ten stateful policy D spends add 5,500 and reach exactly 400,000. One more raises the total to 400,550. Reject that block before checking signatures. This example uses calculated costs.
 
 ### P2PKH witness reservation
 
@@ -191,6 +195,23 @@ Earlier single-input tests used the SHRINCS prototype at `a932417e9` and Core `1
 | D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 |
 
 Native calibration used 200 units for about 50 µs of depth-one SHRINCS work. Rounding Falcon's 95th percentile up at that rate gives 350 units in steps of 50. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
+
+### DMB sweep benchmarks
+
+A local build based on `a932417e9` ran full `ConnectBlock` checks with one sweep per block. Each case had five warm-ups and 61 measured runs. Mixed inputs alternated between compressed and uncompressed keys. The last column shows the higher MuSig2 95th percentile across the two SHRINCS modes. It is included in the full times.
+
+**The 663-input rows show diagnostic runs with the transaction limit disabled.** Normal validation rejected these sweeps before signature checks.
+
+| Inputs | Legacy keys | Stateful median (ms) | Stateless median (ms) | Joint p95 (ms) |
+|---:|---|---:|---:|---:|
+| 512 | Compressed | 98.543 | 94.672 | 23.069 |
+| 512 | Uncompressed | 94.822 | 91.675 | 21.662 |
+| 512 | Mixed | 94.460 | 94.841 | 23.921 |
+| 663 | Compressed | 140.946 | 146.647 | 30.469 |
+| 663 | Uncompressed | 139.633 | 140.492 | 27.064 |
+| 663 | Mixed | 140.255 | 144.273 | 27.795 |
+
+The timing runs used the previous price. A [separate replay](DIP-DMB.md#connectblock-tests) checked the new charge of `50 + 24 × n`. All three formats passed at 512 inputs with 34,042 stateful or 34,592 stateless units. At 663 inputs, both costs exceeded 40,000 units (51,964 and 52,514). These are local test results. They do not establish a worst-case validation time.
 
 ### ConnectBlock tests
 
