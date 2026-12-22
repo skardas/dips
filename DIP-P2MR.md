@@ -314,19 +314,25 @@ A P2MR-only node leaves `NODE_DMB` unset. A DMB node may advertise it to help pe
 
 If none of the first seven automatic outbound peers advertises DMB, Core can prefer a witness peer with `NODE_DMB` for the eighth slot. If no match is found, Core uses an ordinary eligible peer. It keeps existing connections. See [DMB peer selection](DIP-DMB.md#finding-dmb-peers).
 
-In 16 local trials per setup, each sender had 18 P2MR-only candidates and one DMB receiver. The sender broadcast before it had a DMB connection. The test replaced three of eight peers twice, then retried the same sweep once.
+#### Automatic wallet rebroadcast
 
-| Result | Normal selection | With `NODE_DMB` preference |
-|---|---:|---:|
-| DMB connection seen at least once | 7/16 | 16/16 |
-| Delivered before retry | 0/16 | 0/16 |
-| Delivered on one retry | 5/16 | 11/16 |
-| Needed a known peer | 11/16 | 5/16 |
-| Delivered after all steps | 16/16 | 16/16 |
+After a new outbound peer completes the handshake, a DMB wallet can announce pending sweeps to it. Both nodes must advertise `NODE_DMB` and allow transaction relay. The peer must also advertise `NODE_WITNESS`. Inbound connections do not trigger a wallet scan.
 
-The five remaining misses occurred when the DMB connection closed before retry. In separate trials, resending after the initial connections and each refill delivered 3/4 sweeps with normal selection and 4/4 with the preference. The test driver issued the retries. These are [local regtest results](DIP-DMB.md#outbound-peer-preference-tests).
+The wallet must control every input. It checks that the sweep is unconfirmed and that the transaction ID and witness hash match the local mempool entry. Core announces the sweep and sends the same signed bytes on request. This uses no new SHRINCS signing position. The prototype respects `-walletbroadcast=0` and skips connections during a five-second cooldown. It schedules no catch-up retry. See [DMB wallet behavior](DIP-DMB.md#automatic-wallet-rebroadcast).
 
-Wallets can keep a known DMB peer connected with `-addnode`. When a DMB connection opens, check that the sweep is still valid and pending before resending the same signed bytes. Limit retries. Rebroadcasting uses no new SHRINCS signing position.
+Each sender had 18 P2MR-only candidates and one DMB receiver. The sender submitted the sweep before it had a DMB connection. The test replaced three of eight peers twice and checked the receiver's mempool six seconds later. The first two setups then used one RPC retry. The wallet setup used no RPC retries.
+
+| Local regtest result | Normal selection | DMB preference | DMB preference + automatic wallet |
+|---|---:|---:|---:|
+| DMB connection seen at least once | 7/16 | 16/16 | 16/16 |
+| DMB connection open at the check | 5/16 | 11/16 | 8/16 |
+| Delivered by the check, before any RPC retry | 0/16 | 0/16 | 11/16 |
+| Delivered without adding a known peer | 5/16 | 11/16 | 11/16 |
+| Needed a known peer | 11/16 | 5/16 | 5/16 |
+| Delivered after all steps | 16/16 | 16/16 | 16/16 |
+| Separate trials with longer pauses, delivered without adding a peer | 3/4 | 4/4 | 4/4 |
+
+The wallet delivered 11 sweeps automatically. In five trials the link closed after the announcement but before the full transaction arrived. The sender opened a new outbound connection with `addnode` and the wallet delivered all five. In a fee replacement test, only the new transaction arrived. See the [DMB regtest comparison](DIP-DMB.md#outbound-peer-preference-tests) for the separate four-trial series and other controls. These local results do not predict mainnet delivery rates.
 
 ## Wallet safety
 

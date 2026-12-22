@@ -142,7 +142,17 @@ The prototype uses bit 24 for local tests only. No permanent bit is assigned. Th
 
 **Peer selection.** When seven of the usual eight automatic outbound slots are full and none of those peers advertises DMB, prefer a DMB peer for the last slot. Keep the first eligible candidate. If it lacks the hint, check up to 32 more addresses locally for a peer advertising both witness and DMB support. Apply the usual connection filters. If no match appears, use the original candidate. When all slots are full, wait for an opening. Keep existing connections.
 
-**Wallet guidance.** Keep normal discovery enabled. During rollout, use `-addnode` to keep a connection to a known DMB relay peer. If a DMB peer connects after the first broadcast, check that the sweep is still valid and pending. Resend the same signed bytes. This uses no new SHRINCS signing position. Space out retries and limit their number. Local RPC success alone does not prove delivery. See the [regtest comparison](#outbound-peer-preference-tests).
+### Automatic wallet rebroadcast
+
+The prototype can announce a pending sweep to a new peer without signing again. This is optional wallet behavior. It uses no new SHRINCS signing position and changes no consensus rules.
+
+1. After the first `verack` on a new outbound connection, Core calls `CWallet::DMBPeerReady` if both nodes advertise DMB and allow transaction relay. The peer must also advertise `NODE_WITNESS`. Inbound connections, short probes and one-time connections do not trigger this check. Core skips it during initial sync, block import and reindexing.
+2. The wallet looks for a single witness item starting with `DMS2` on the first input. All inputs must belong to this wallet and be spendable by it. The wallet skips confirmed, conflicted and abandoned transactions. The local mempool must already contain the same transaction ID and witness hash.
+3. The wallet queues an `inv` message for that peer. If the peer requests the transaction, Core sends the original signed bytes from the mempool. A queued announcement alone does not prove delivery.
+
+The wallet respects `-walletbroadcast=0`. To limit scans, the prototype skips new connections for five seconds after each wallet scan. It does not schedule a later retry for a skipped connection. This interval is experimental. Regular periodic rebroadcast continues unchanged.
+
+Keep normal discovery enabled. During rollout, the sender can use `-addnode` to open an outbound connection to a known DMB relay peer. See the [regtest comparison](#outbound-peer-preference-tests).
 
 ### Older commitment preference
 
@@ -407,24 +417,29 @@ The test used local TCP connections. It did not measure public network discovery
 
 #### Outbound peer preference tests
 
-We ran 16 local trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender could choose from those 18 nodes and its own receiver. The sender submitted a 1,227-byte sweep before it had a DMB connection. The test disconnected three of eight outbound peers twice and let Core refill the slots. Six seconds after the second refill, the test checked the receiver's mempool and resubmitted the same signed bytes once.
+We ran 16 local trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender could choose from those 18 nodes and its own receiver. Each sender submitted a 1,227-byte sweep before it had a DMB connection. The test disconnected three of eight outbound peers twice and let Core refill the slots.
 
-| Result | Normal selection | With `NODE_DMB` preference |
-|---|---:|---:|
-| DMB connection seen at least once | 7/16 | 16/16 |
-| DMB connection still open at retry | 5/16 | 11/16 |
-| Delivered before retry | 0/16 | 0/16 |
-| Delivered on retry when the receiver was listed from the start | 5/8 | 5/8 |
-| Delivered on retry when the address arrived after all slots filled | 0/8 | 6/8 |
-| Delivered on one retry overall | 5/16 | 11/16 |
-| Needed a known peer | 11/16 | 5/16 |
-| Delivered after all steps | 16/16 | 16/16 |
+We checked the receiver's mempool six seconds after the second refill. In the first two setups, the test driver then resubmitted the sweep once by RPC. In the third, the driver submitted the sweep only once at the start. A real Dogecoin wallet handled rebroadcast. We checked all 1,227 bytes, including the witness, on each successful delivery.
 
-The gain came from addresses learned late. In all five misses with the preference enabled, the test had disconnected the receiver before the retry. Opening a direct connection with `addnode` and resending the same bytes worked in all five cases.
+| Local regtest result | Normal selection | DMB preference | DMB preference + automatic wallet |
+|---|---:|---:|---:|
+| DMB connection seen at least once | 7/16 | 16/16 | 16/16 |
+| DMB connection open at the check | 5/16 | 11/16 | 8/16 |
+| Delivered by the check, before any RPC retry | 0/16 | 0/16 | 11/16 |
+| Delivered without a known peer, address listed from the start | 5/8 | 5/8 | 7/8 |
+| Delivered without a known peer, address listed after all slots filled | 0/8 | 6/8 | 4/8 |
+| Delivered without adding a known peer | 5/16 | 11/16 | 11/16 |
+| Needed a known peer | 11/16 | 5/16 | 5/16 |
+| Delivered after all steps | 16/16 | 16/16 | 16/16 |
+| Separate trials with longer pauses, delivered without adding a peer | 3/4 | 4/4 | 4/4 |
 
-In a separate 20-node test, the sender retried after the initial connections and each refill. Delivery without a known peer rose from 3/4 to 4/4. In one trial the sweep arrived before the next disconnect removed the DMB peer. The test driver triggered these retries. The prototype has no automatic wallet retry scheduler.
+**The wallet matched the 11 deliveries achieved with a manual retry.** Three receivers already had the sweep when their connections closed. In the other five trials that lost their connection, the sender sent `inv` but disconnected before sending the full transaction. In each case, the sender used `addnode` to reconnect to the receiver. The wallet then delivered the sweep without another RPC submission.
 
-The hint only helps if the address reaches the sender. In two runs, only three P2MR-only neighbors received the DMB address from the test. In the first run, the sender did not learn it within 60 seconds. In the second, it arrived after 24.46 seconds. Core selected the DMB peer at the first refill. The retry delivered the sweep in 2.94 seconds. These small local tests cannot predict mainnet delivery rates or set a retry interval.
+The separate four-trial series used 20 nodes. The first two setups retried after the initial connections and each refill. The wallet setup kept the same pauses and relied on the connection event. Peer selection and timing varied between runs. These small samples cannot predict mainnet delivery rates.
+
+**Address discovery.** Only three P2MR-only neighbors received the DMB address from the test. With peer preference alone, one run timed out at 60 seconds. In the second run, the address arrived after 24.46 seconds and a manual retry delivered the sweep in 2.94 seconds. In the two wallet runs, the address arrived after 4.77 and 18.11 seconds. Both sweeps arrived automatically.
+
+**Five wallet controls.** The wallet queued no announcement when broadcasting was off, the sweep belonged to another wallet, the connection was inbound or the peer lacked `NODE_DMB`. After a fee increase, the receiver got only the 6,456-byte replacement.
 
 ### Cross-DIP test vector
 
@@ -444,7 +459,7 @@ scriptPubKey = 6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39b
 
 ## Before activation
 
-- Test automatic wallet retries with changing peers, stale service flags and long gaps between connections.
+- Measure scan costs on large wallets. Test stale service flags, connections during the cooldown and long gaps between connections.
 - Finalize wire and signing vectors, verifier versions, deployment rules and costs. Test with a P2MR-only release, pruned nodes and reorganizations across both activations.
 - Test all three publication routes, the exact output ban, delay boundaries, wrong branches, malformed carriers and oversized recovery proofs.
 - Test singleton and repeated keys, alternative encodings, changed networks, missing signers, invalid signatures, swapped first coins, wrong birth heights and duplicate spends.
