@@ -306,9 +306,27 @@ After a one-block reorg, DMB restored both spends to its mempool. After a 12-blo
 
 A separate local regtest used two DMB nodes and one P2MR-only node. The P2MR-only node forwarded a native payment and rejected the sweep. It could still share the address of the other DMB node. The first discovery run timed out after 60 seconds. On retry, the address arrived after 49 seconds. The DMB nodes then connected automatically and exchanged the sweep directly. These times came from a controlled local network.
 
-**No new service flag is required.** Both node types advertised `0x0d`. An experimental bit made a peer's claim of DMB support visible at handshake time but gave it no priority. Keep normal discovery enabled and use `-addnode` for a known DMB relay peer during rollout.
+Both node types originally advertised `0x0d`. The `NODE_WITNESS` bit alone cannot identify a DMB relay peer. When a direct connection opened after the first broadcast, the receiver still lacked the sweep three seconds later. Resending the same signed bytes worked. The receiver later sent a higher-fee replacement back. Both block templates included it.
 
-In a separate run, the direct connection opened after the first broadcast. The receiver still lacked the sweep three seconds later. Resending the same signed bytes worked without a new signature. The receiver later sent a higher-fee replacement back. Both block templates included it. See the [DMB relay results](DIP-DMB.md#relay-between-two-dmb-nodes) for details.
+#### Optional DMB peer preference
+
+A P2MR-only node leaves `NODE_DMB` unset. A DMB node may advertise it to help peers find a route for sweeps. The flag is optional, gives no delivery guarantee and changes no consensus rules. The prototype used bit 24 for testing only. No permanent bit is assigned.
+
+If none of the first seven automatic outbound peers advertises DMB, Core can prefer a witness peer with `NODE_DMB` for the eighth slot. If no match is found, Core uses an ordinary eligible peer. It keeps existing connections. See [DMB peer selection](DIP-DMB.md#finding-dmb-peers).
+
+In 16 local trials per setup, each sender had 18 P2MR-only candidates and one DMB receiver. The sender broadcast before it had a DMB connection. The test replaced three of eight peers twice, then retried the same sweep once.
+
+| Result | Normal selection | With `NODE_DMB` preference |
+|---|---:|---:|
+| DMB connection seen at least once | 7/16 | 16/16 |
+| Delivered before retry | 0/16 | 0/16 |
+| Delivered on one retry | 5/16 | 11/16 |
+| Needed a known peer | 11/16 | 5/16 |
+| Delivered after all steps | 16/16 | 16/16 |
+
+The five remaining misses occurred when the DMB connection closed before retry. In separate trials, resending after the initial connections and each refill delivered 3/4 sweeps with normal selection and 4/4 with the preference. The test driver issued the retries. These are [local regtest results](DIP-DMB.md#outbound-peer-preference-tests).
+
+Wallets can keep a known DMB peer connected with `-addnode`. When a DMB connection opens, check that the sweep is still valid and pending before resending the same signed bytes. Limit retries. Rebroadcasting uses no new SHRINCS signing position.
 
 ## Wallet safety
 

@@ -136,9 +136,13 @@ The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this w
 
 ### Finding DMB peers
 
-**DMB needs no new service flag.** Both P2MR-only and DMB nodes advertised `0x0d`. The `NODE_WITNESS` bit tells a wallet that a peer can send witness data. It does not tell the wallet whether the peer accepts sweeps.
+**`NODE_DMB` is an optional hint for finding peers that relay sweeps.** `NODE_WITNESS` alone only tells us that a peer supports witness data. A DMB node with witness and transaction relay enabled may advertise `NODE_DMB`. A P2MR-only node leaves it unset. A peer can still decline a sweep. The flag changes no consensus rules and is never required at handshake.
 
-Keep normal peer discovery enabled. During rollout, use `-addnode` to maintain a connection to a known DMB relay peer. Connect before sending a sweep. If the connection comes later, check that the sweep is still valid and pending, then rebroadcast the same signed bytes. This uses no new SHRINCS signing position. A successful local RPC call alone does not prove that another node accepted the sweep.
+The prototype uses bit 24 for local tests only. No permanent bit is assigned. The option `-dmbrelay=0` turns off both the announcement and the preference.
+
+**Peer selection.** When seven of the usual eight automatic outbound slots are full and none of those peers advertises DMB, prefer a DMB peer for the last slot. Keep the first eligible candidate. If it lacks the hint, check up to 32 more addresses locally for a peer advertising both witness and DMB support. Apply the usual connection filters. If no match appears, use the original candidate. When all slots are full, wait for an opening. Keep existing connections.
+
+**Wallet guidance.** Keep normal discovery enabled. During rollout, use `-addnode` to keep a connection to a known DMB relay peer. If a DMB peer connects after the first broadcast, check that the sweep is still valid and pending. Resend the same signed bytes. This uses no new SHRINCS signing position. Space out retries and limit their number. Local RPC success alone does not prove delivery. See the [regtest comparison](#outbound-peer-preference-tests).
 
 ### Older commitment preference
 
@@ -397,9 +401,30 @@ A separate local regtest used two DMB nodes (A and B) and one P2MR-only node (P)
 | B raised the fee | A received the 6,456-byte replacement from B. Both nodes removed the original from their mempools and included the replacement in their block templates. |
 | A learned both addresses | A connected to P and B automatically. Only B accepted the sweep. When A learned only P's address and P had no other address to share, B stayed disconnected. |
 | Only P received B's address from the test | The first run timed out after 60 seconds. On retry, P forwarded B's address after 49 seconds. A connected to B and sent the sweep directly. |
-| B advertised an extra service bit | A could see B's claim during the handshake. A still connected to both peers. The bit alone gave B no priority. |
+| B advertised an extra service bit with peer preference disabled | A could see B's claim during the handshake. A still connected to both peers. The bit alone gave B no priority. |
 
 The test used local TCP connections. It did not measure public network discovery times or the chance of finding a DMB peer. See [Finding DMB peers](#finding-dmb-peers) for wallet guidance.
+
+#### Outbound peer preference tests
+
+We ran 16 local trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender could choose from those 18 nodes and its own receiver. The sender submitted a 1,227-byte sweep before it had a DMB connection. The test disconnected three of eight outbound peers twice and let Core refill the slots. Six seconds after the second refill, the test checked the receiver's mempool and resubmitted the same signed bytes once.
+
+| Result | Normal selection | With `NODE_DMB` preference |
+|---|---:|---:|
+| DMB connection seen at least once | 7/16 | 16/16 |
+| DMB connection still open at retry | 5/16 | 11/16 |
+| Delivered before retry | 0/16 | 0/16 |
+| Delivered on retry when the receiver was listed from the start | 5/8 | 5/8 |
+| Delivered on retry when the address arrived after all slots filled | 0/8 | 6/8 |
+| Delivered on one retry overall | 5/16 | 11/16 |
+| Needed a known peer | 11/16 | 5/16 |
+| Delivered after all steps | 16/16 | 16/16 |
+
+The gain came from addresses learned late. In all five misses with the preference enabled, the test had disconnected the receiver before the retry. Opening a direct connection with `addnode` and resending the same bytes worked in all five cases.
+
+In a separate 20-node test, the sender retried after the initial connections and each refill. Delivery without a known peer rose from 3/4 to 4/4. In one trial the sweep arrived before the next disconnect removed the DMB peer. The test driver triggered these retries. The prototype has no automatic wallet retry scheduler.
+
+The hint only helps if the address reaches the sender. In two runs, only three P2MR-only neighbors received the DMB address from the test. In the first run, the sender did not learn it within 60 seconds. In the second, it arrived after 24.46 seconds. Core selected the DMB peer at the first refill. The retry delivered the sweep in 2.94 seconds. These small local tests cannot predict mainnet delivery rates or set a retry interval.
 
 ### Cross-DIP test vector
 
@@ -419,7 +444,7 @@ scriptPubKey = 6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39b
 
 ## Before activation
 
-- Test wallet discovery and rebroadcast on a larger network with few DMB peers and changing connections.
+- Test automatic wallet retries with changing peers, stale service flags and long gaps between connections.
 - Finalize wire and signing vectors, verifier versions, deployment rules and costs. Test with a P2MR-only release, pruned nodes and reorganizations across both activations.
 - Test all three publication routes, the exact output ban, delay boundaries, wrong branches, malformed carriers and oversized recovery proofs.
 - Test singleton and repeated keys, alternative encodings, changed networks, missing signers, invalid signatures, swapped first coins, wrong birth heights and duplicate spends.
