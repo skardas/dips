@@ -16,12 +16,25 @@ Dogecoin would activate SegWit and Pay-to-Merkle-Root (P2MR) together. SegWit ca
 
 Existing P2PKH addresses keep working. [DMB](DIP-DMB.md) would change those rules only if activated separately. P2MR can work on its own.
 
+**Draft status.** The original prototype and the patched test builds differ. The [release checklist](#before-activation) lists the remaining work. Do not send funds before activation.
+
 ## Example payment
 
-1. Alice chooses policy D. Her wallet creates two independent keys and backs up both.
-2. Her wallet combines the two signing requirements into one record, called a **leaf**. Its 32-byte hash is the **root** in her address.
-3. Bob sends 10 DOGE to that address. He only needs the address.
-4. Alice spends the 10 DOGE. Her wallet reveals the leaf and signs the same payment with both keys. A node checks the root and both signatures. If either signature is missing, the spend fails.
+Alice chooses policy D and backs up two independent keys. Her wallet puts both requirements in one leaf. Bob only needs the address to send 10 DOGE.
+
+```mermaid
+flowchart TD
+    A["Alice · SHRINCS key"] --> C["One leaf requiring both signatures"]
+    B["Alice · Falcon key"] --> C
+    C --> D["Address commits to the 32-byte root"]
+    D --> E["Bob sends 10 DOGE"]
+    E --> F["Alice reveals the leaf and signs the spend twice"]
+    F --> G{"Root matches and both signatures pass?"}
+    G -->|Yes| H["Policy satisfied"]
+    G -->|No| I["Reject"]
+    style H fill:#dcfce7,color:#14532d,stroke:#15803d
+    style I fill:#fee2e2,color:#7f1d1d,stroke:#b91c1c
+```
 
 ## Choose one policy per address
 
@@ -159,11 +172,20 @@ Charge **50 + 24 × n** units once per sweep for joint verification. Count all i
 
 ### Block-wide budget precheck
 
-Before executing or queuing **any** transaction signature check for a candidate block, including legacy checks, verify that the entire block fits the active limits. Reject immediately on failure. The limits determine consensus validity. This ordering lets a validator reject an excess in the last transaction before spending CPU on earlier signatures.
+Check the whole block before starting or queuing any signature checks, including legacy checks.
 
-1. Start at zero. Skip the coinbase input and include its outputs in the temporary view under the usual maturity rules. Resolve spent outputs in transaction order from the parent UTXO view and a temporary record of outputs created and spent earlier in the block. Reject missing, forward or already spent inputs. Classify each spend by the actual previous script. Witness bytes alone cannot establish the spending policy.
-2. Check the framing and lengths needed to calculate costs. For P2MR, apply the [version checks](#spend-verification) first. For `d2`, count every required signer, including both for policy D. Apply the input and transaction limits and add each transaction total once using checked arithmetic. Follow the deployment boundary above for reserved P2PKH witnesses. From `H_D`, DMB-aware nodes include the [sweep charge](DIP-DMB.md#block-wide-budget-precheck) in this pass.
-3. Reject a total above 400,000. If the pass succeeds, run all ordinary and activated checks against the same block and parent, including leaf commitments and signatures. Do not add the charges a second time. Discard temporary accounting on every exit. No persistent index is required.
+```mermaid
+flowchart LR
+    A["Read rules from parent"] --> B["Price every transaction"]
+    B --> C{"All limits met?"}
+    C -->|No| D["Reject before signatures"]
+    C -->|Yes| E["Run all spend checks"]
+    style D fill:#fee2e2,color:#7f1d1d,stroke:#b91c1c
+```
+
+1. Start at zero. Skip the coinbase input. Resolve previous outputs in transaction order using the parent UTXO view and temporary changes. Apply coinbase maturity. Reject missing inputs, forward references and double spends. Identify each policy from the spent output.
+2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. From `H_D`, include the [DMB sweep cost](DIP-DMB.md#block-wide-budget-precheck).
+3. Check input and transaction limits. Add each transaction once. Reject totals above 400,000. On success, use the same parent and block for full validation. Discard temporary accounting on every exit.
 
 **Mixed block example.** A stateful DMB sweep with 560 inputs and one P2MR output costs 39,450 units. Ten such sweeps cost 394,500. Ten stateful policy D spends add 5,500 and reach exactly 400,000. One more raises the total to 400,550. Reject that block before checking signatures. This example uses calculated costs.
 
@@ -178,6 +200,28 @@ Check the reservation against the complete spent-output vector. For a matching t
 Before DMB activates, the bytes after the prefix are opaque. Nodes enforce the framing, weight and block commitment only. Reserved items are nonstandard by default. Wallets must not broadcast migration proofs in this interval. A node implementing only this DIP must accept a later, otherwise valid DMB block without understanding the proof.
 
 **Why reserve this space now?** Standard BIP 141 rejects a nonempty P2PKH witness. This exception lets DMB add checks later by narrowing what nodes already accept. Without the exception, the proposed later deployment would require changing the witness format or the upgrade plan.
+
+## Wallet safety
+
+Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
+
+Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save each reservation before signing and prevent reuse across backups and devices. If the position is uncertain, use stateless signing with a verified key or stop. Review Falcon signing for side channels.
+
+## Before activation
+
+- The original prototype lacks the P2PKH witness reservation and the four-policy restriction. Ship both in the first release. Keep existing finality rules.
+- Assign the P-521 and Falcon suite bytes. Specify the exact signing digest encoding, SHRINCS profile and signature lengths for each indicator. Publish test vectors and finalize costs and deployment rules.
+- Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
+- Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
+- Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
+- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
+
+## Test results
+
+The tests cover different builds and activation heights. Each result applies to its own setup. The [DMB comparison](DIP-DMB.md#outbound-peer-preference-tests) gives the full relay results.
+
+<details>
+<summary>Signature costs and future leaf tests</summary>
 
 ### Verification benchmarks
 
@@ -235,6 +279,11 @@ At 400,200 units, the prototype checked 2,000 signatures before rejecting the bl
 
 The test ran 150 full `ConnectBlock` calls across both builds and three verification modes. Timings are single samples. The test used synthetic regtest history and switched branches manually. It did not test peer relay, automatic chain selection or activation voting.
 
+</details>
+
+<details>
+<summary>Two-stage activation, reorganizations and mining</summary>
+
 ### Two-stage soft fork tests
 
 A separate local regtest experiment activated P2MR at height 2,190 and DMB at 2,200. These heights were for testing only. Three builds checked the same 40 block hashes. The test chain did not signal for the old SegWit deployment.
@@ -245,7 +294,7 @@ A separate local regtest experiment activated P2MR at height 2,190 and DMB at 2,
 | P2MR-only, based on `a932417e9` | Full block | 36 of 40 |
 | Same prototype with DMB checks | Full block | 30 of 40 |
 
-Both earlier builds accepted every block the DMB build accepted. The P2MR-only build checked the reserved witness format but left the proof to DMB. Four checks failed before `ConnectBlock`, leaving 116 full calls.
+Both earlier builds accepted every block the DMB build accepted. The patched P2MR-only build checked the reserved witness format. The DMB test used compressed keys and a coinbase proof with no Merkle siblings. Other legacy key encodings and publication routes were outside this experiment. Four checks failed before `ConnectBlock`, leaving 116 full calls.
 
 The first test used manual mempool checks. All 72 block disconnects restored the expected coins, but some pending transactions stayed in the pool after the rules changed. The follow-up tests below added automatic checks.
 
@@ -259,52 +308,16 @@ Mainnet and testnet already set the old timeout to zero in this revision. For a 
 
 #### Automatic mempool checks
 
-In the revised prototype, `UpdateTip` checks whether the witness rules for the next block have changed. When P2MR turns on or off, it removes transactions with witness data, witness inputs or outputs, or P2SH inputs, along with their descendants. This simple policy may require wallets to rebroadcast some valid transactions.
-
-| Follow-up test | Result |
-|---|---|
-| Activate P2MR, then activate it again on another branch | An ordinary P2PKH payment stayed in the pool both times |
-| Activate DMB | A legacy payment and its child left the pool. An independent P2MR spend stayed |
-| Roll back below DMB, then below P2MR | The sweep left first. The native spend left when P2MR turned off |
-
-We tested two histories, one with the old bit always off and one with it always on. In each, the legacy test build with timeout zero accepted 42 of 42 candidates, P2MR-only accepted 38 and DMB accepted 32. Both earlier builds accepted all 32. Unmodified legacy rules gave the same result with the bit off. All 156 disconnects across the three builds and two histories restored the expected coins.
-
-See [DMB reorg checks](DIP-DMB.md#automatic-mempool-checks) for a rollback that kept both rules active. These earlier tests selected branches manually and ran cleanup after each disconnect.
-
-**Fee bumps.** The P2MR-only build rejected a sweep from its mempool but accepted the block containing it. On the DMB build, a larger stateless replacement needed a higher fee per virtual byte. See the [DMB test examples](DIP-DMB.md#two-stage-soft-fork-tests).
-
-#### ActivateBestChain tests
-
-In four runs from regtest genesis, the local Core prototype selected the chain automatically. The test activated P2MR at 2,100 and DMB at 2,200 or 2,180. Core kept the first branch at equal work and switched when a valid branch had more work. When a branch with more work contained an invalid DMB proof, Core returned to the previous valid tip. Each run reached 2,205 and passed two level-4 `VerifyDB` checks.
-
-A three-block reorg exposed a problem. DMB briefly turned off as Core disconnected blocks. Checking DMB at every intermediate tip dropped a valid sweep even though its record survived. The revised prototype keeps witness checks in `UpdateTip` and checks DMB at the end of each `ActivateBestChainStep`. The sweep stayed in the mempool and the next template without a rebroadcast. See the [DMB reorg results](DIP-DMB.md#activatebestchain-tests).
-
-A 105-block reorg crossed both activations and removed the native spend's funding block. The new branch recreated the coin. The wallet had to send the transaction again. Core then accepted and mined it.
+Use the selected branch to check the next block’s rules. A temporary tip during a reorg can drop a valid sweep. Recheck maturity and inclusion even if DMB stays active. The [DMB reorg tests](DIP-DMB.md#automatic-mempool-checks) show which payments returned to the pool.
 
 #### Mining payouts and templates
 
-P2MR alone allows P2PKH mining rewards. **Before DMB activates, miners and pools must configure a valid Dogecoin reward script**, such as a P2MR script they control. Check every coinbase output against the rules for the next block. A P2PKH payout made `CreateNewBlock` fail after DMB activation. Core did not choose a replacement address.
+P2PKH rewards stop at DMB activation. Check the Dogecoin coinbase and request new work after a tip change. A previous job can still confirm an older payment. See the [mining tests](DIP-DMB.md#auxpow-and-rpc-template-cache-tests).
 
-Across the four runs, 57 template checks passed. The first P2MR template included a witness commitment. With witness mining enabled, Core included both a native spend and a DMB sweep. With it disabled, Core included neither. These four runs used small mempools and tested the block assembler directly.
+</details>
 
-#### AuxPoW and RPC template cache tests
-
-Both mining RPCs need witness support when P2MR activates. We tested the [getblocktemplate](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/rpc/mining.cpp#L357-L358) and [createauxblock](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/rpc/auxpow.cpp#L69-L70) handlers from Core `13ab626ec` with the experimental validation code. Both left out a pending native spend and a DMB sweep. The SegWit prototype included both.
-
-**Test the actual reward address.** After DMB activation, a block proposal with a native P2MR reward passed. The prototype's `createauxblock` still rejected the address because it only read Base58 addresses. A local change added P2MR decoding for the selected network. It mined a P2MR reward and rejected an address from another network. A P2PKH reward on the AuxPoW parent chain remained valid.
-
-With the same chain tip and a mempool change, the prototype checked the age of each template when a miner requested work.
-
-| RPC | Still cached at | Refreshed at |
-|---|---:|---:|
-| `getblocktemplate` | 5 seconds | 6 seconds |
-| `createauxblock` | 60 seconds | 61 seconds |
-
-A new tip made both RPCs use the new previous block on the next request. After a one-block reorg, both templates included the native spend and the sweep again. After a 12-block reorg removed the record, only the native spend remained.
-
-**Check the active chain before counting a reward.** Before the AuxPoW cache refreshed, `submitauxblock` returned `true` for three jobs built on old tips. None joined the active chain. The local fix checked the previous block hash, the processing result and the validation callback. It returned `false` for all three. A job that still builds on the current tip can win even after a [fee bump](DIP-DMB.md#auxpow-and-rpc-template-cache-tests).
-
-All five local regtest runs passed level-4 `VerifyDB`. They used in-process RPC calls and synthetic parent blocks. They did not test live pools, HTTP, peer relay or concurrent miners.
+<details>
+<summary>Peer compatibility and wallet relay</summary>
 
 #### Three-node P2P tests
 
@@ -314,60 +327,13 @@ Four local regtest runs used three independent `dogecoind` processes. Each had i
 
 With `-bip9params=segwit:0:0`, the same legacy binary advertised `0x05` and received stripped blocks. Setting the old timeout to zero before copying the regtest settings also worked. The runtime option fixed the service advertisement in this test. It still missed the later settings in the [continuous signalling test](#one-segwit-activation).
 
-| Stored block | Legacy without `NODE_WITNESS` | P2MR-only | DMB |
-|---|---:|---:|---:|
-| First P2MR block | 228 bytes | 264 bytes | 264 bytes |
-| Native spend and DMB sweep | 670 bytes | 2,229 bytes | 2,229 bytes |
-
-All three nodes agreed on each block hash. The P2MR-only node refused to relay the standalone sweep but forwarded its block to legacy. Both upgraded nodes advertised `0x0d`. Wallets therefore need another way to [find peers that relay sweeps](DIP-DMB.md#finding-dmb-peers).
-
-After a one-block reorg, DMB restored both spends to its mempool. After a 12-block reorg removed the record, it kept only the native spend. A 107-block reorg crossed both activations. The native spend needed resubmission. All three nodes then agreed at 2,207. Across the three compatible runs, all 21 level-4 `verifychain` checks passed. These tests used one DMB node and did not test public peer discovery.
-
-#### Relay between two DMB nodes
-
-A separate local regtest used two DMB nodes and one P2MR-only node. The P2MR-only node forwarded a native payment and rejected the sweep. It could still share the address of the other DMB node. The first discovery run timed out after 60 seconds. On retry, the address arrived after 49 seconds. The DMB nodes then connected automatically and exchanged the sweep directly. These times came from a controlled local network.
-
-Both node types originally advertised `0x0d`. The `NODE_WITNESS` bit alone cannot identify a DMB relay peer. When a direct connection opened after the first broadcast, the receiver still lacked the sweep three seconds later. Resending the same signed bytes worked. The receiver later sent a higher-fee replacement back. Both block templates included it.
-
-#### Optional DMB peer preference
-
-A P2MR-only node leaves `NODE_DMB` unset. A DMB node may advertise it to help peers find a route for sweeps. The flag is optional, gives no delivery guarantee and changes no consensus rules. The prototype used bit 24 for testing only. No permanent bit is assigned.
-
-If none of the first seven automatic outbound peers advertises DMB, Core can prefer a witness peer with `NODE_DMB` for the eighth slot. If no match is found, Core uses an ordinary eligible peer. It keeps existing connections. See [DMB peer selection](DIP-DMB.md#finding-dmb-peers).
+With stripped blocks, all three nodes agreed on valid block hashes. The P2MR-only node forwarded the block containing a sweep but declined the standalone sweep.
 
 #### Automatic wallet rebroadcast
 
-After a new outbound peer completes the handshake, a DMB wallet can announce pending sweeps to it. Both nodes must advertise `NODE_DMB` and allow transaction relay. The peer must also advertise `NODE_WITNESS`. Inbound connections do not trigger a wallet scan.
+A DMB wallet can announce a pending sweep when a compatible outbound peer connects. It sends the same signed transaction and uses no new SHRINCS position. In [16 local trials](DIP-DMB.md#outbound-peer-preference-tests), 11 sweeps arrived automatically and five needed a known peer. The optional `NODE_DMB` hint affects peer selection only. It cannot guarantee delivery.
 
-The wallet must control every input. It checks that the sweep is unconfirmed and that the transaction ID and witness hash match the local mempool entry. Core announces the sweep and sends the same signed bytes on request. This uses no new SHRINCS signing position. The prototype respects `-walletbroadcast=0` and skips connections during a five-second cooldown. It schedules no catch-up retry. See [DMB wallet behavior](DIP-DMB.md#automatic-wallet-rebroadcast).
-
-Each sender had 18 P2MR-only candidates and one DMB receiver. The sender submitted the sweep before it had a DMB connection. The test replaced three of eight peers twice and checked the receiver's mempool six seconds later. The first two setups then used one RPC retry. The wallet setup used no RPC retries.
-
-| Local regtest result | Normal selection | DMB preference | DMB preference + automatic wallet |
-|---|---:|---:|---:|
-| DMB connection seen at least once | 7/16 | 16/16 | 16/16 |
-| DMB connection open at the check | 5/16 | 11/16 | 8/16 |
-| Delivered by the check, before any RPC retry | 0/16 | 0/16 | 11/16 |
-| Delivered without adding a known peer | 5/16 | 11/16 | 11/16 |
-| Needed a known peer | 11/16 | 5/16 | 5/16 |
-| Delivered after all steps | 16/16 | 16/16 | 16/16 |
-| Separate trials with longer pauses, delivered without adding a peer | 3/4 | 4/4 | 4/4 |
-
-The wallet delivered 11 sweeps automatically. In five trials the link closed after the announcement but before the full transaction arrived. The sender opened a new outbound connection with `addnode` and the wallet delivered all five. In a fee replacement test, only the new transaction arrived. See the [DMB regtest comparison](DIP-DMB.md#outbound-peer-preference-tests) for the separate four-trial series and other controls. These local results do not predict mainnet delivery rates.
-
-## Wallet safety
-
-Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
-
-Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save each reservation before signing and prevent reuse across backups and devices. If the position is uncertain, use stateless signing with a verified key or stop. Review Falcon signing for side channels.
-
-## Before activation
-
-- The prototype lacks the P2PKH witness reservation and the four-policy restriction. Finalize suite IDs, signature formats, digest test vectors, costs and deployment rules. Keep existing finality rules.
-- Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
-- Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
-- Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
-- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
+</details>
 
 ## References
 
