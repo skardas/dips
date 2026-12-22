@@ -136,7 +136,9 @@ The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this w
 
 ### Finding DMB peers
 
-**A wallet cannot tell from `NODE_WITNESS` alone whether a peer will relay a sweep.** The P2MR-only and DMB nodes advertised the same services. A wallet should send its sweep through a node known to support DMB relay. A separate service flag could help wallets find such peers. This draft assigns no flag. A peer can still decline a transaction under its local policy.
+**DMB needs no new service flag.** Both P2MR-only and DMB nodes advertised `0x0d`. The `NODE_WITNESS` bit tells a wallet that a peer can send witness data. It does not tell the wallet whether the peer accepts sweeps.
+
+Keep normal peer discovery enabled. During rollout, use `-addnode` to maintain a connection to a known DMB relay peer. Connect before sending a sweep. If the connection comes later, check that the sweep is still valid and pending, then rebroadcast the same signed bytes. This uses no new SHRINCS signing position. A successful local RPC call alone does not prove that another node accepted the sweep.
 
 ### Older commitment preference
 
@@ -373,7 +375,7 @@ Default legacy regtest advertised `NODE_WITNESS`, rejected the full block at 2,1
 | Standalone sweep with a P2MR output | Rejected when connected directly | Rejected | Accepted locally |
 | Block containing both spends | Accepted stripped | Accepted and forwarded | Accepted full |
 
-When P2MR-only was the only link between DMB and legacy, the sweep stopped there. With all three connected directly, legacy rejected the 348-byte stripped transaction with `scriptpubkey`. P2MR-only rejected the 1,227-byte full transaction with `migration-policy`. The tests used only one DMB node. Direct relay between DMB nodes and automatic [peer discovery](#finding-dmb-peers) remain untested.
+When P2MR-only was the only link between DMB and legacy, the sweep stopped there. With all three connected directly, legacy rejected the 348-byte stripped transaction with `scriptpubkey`. P2MR-only rejected the 1,227-byte full transaction with `migration-policy`.
 
 | Blocks disconnected | Result |
 |---:|---|
@@ -383,6 +385,21 @@ When P2MR-only was the only link between DMB and legacy, the sweep stopped there
 | 107 | Both activations rolled back. The new branch recreated the funding coin. After resubmission, all three accepted the native spend in block 2,207. |
 
 Across the three compatible runs, all 21 level-4 `verifychain` checks passed.
+
+#### Relay between two DMB nodes
+
+A separate local regtest used two DMB nodes (A and B) and one P2MR-only node (P). Each ran its own daemon and mempool. The test supplied peer addresses and let Core choose outbound connections in the discovery runs.
+
+| Test | Result |
+|---|---|
+| A and B connected only through P | P forwarded the 738-byte P2MR spend and rejected the sweep. |
+| A connected directly to B after sending | B still lacked the sweep after three seconds. A resubmitted the same signed bytes with `sendrawtransaction`. B accepted the 1,227-byte sweep. Three seconds was an observation, not a retry rule. |
+| B raised the fee | A received the 6,456-byte replacement from B. Both nodes removed the original from their mempools and included the replacement in their block templates. |
+| A learned both addresses | A connected to P and B automatically. Only B accepted the sweep. When A learned only P's address and P had no other address to share, B stayed disconnected. |
+| Only P received B's address from the test | The first run timed out after 60 seconds. On retry, P forwarded B's address after 49 seconds. A connected to B and sent the sweep directly. |
+| B advertised an extra service bit | A could see B's claim during the handshake. A still connected to both peers. The bit alone gave B no priority. |
+
+The test used local TCP connections. It did not measure public network discovery times or the chance of finding a DMB peer. See [Finding DMB peers](#finding-dmb-peers) for wallet guidance.
 
 ### Cross-DIP test vector
 
@@ -402,7 +419,7 @@ scriptPubKey = 6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39b
 
 ## Before activation
 
-- Test direct sweep relay between DMB nodes and check that wallets can find a relay path when some peers support only P2MR.
+- Test wallet discovery and rebroadcast on a larger network with few DMB peers and changing connections.
 - Finalize wire and signing vectors, verifier versions, deployment rules and costs. Test with a P2MR-only release, pruned nodes and reorganizations across both activations.
 - Test all three publication routes, the exact output ban, delay boundaries, wrong branches, malformed carriers and oversized recovery proofs.
 - Test singleton and repeated keys, alternative encodings, changed networks, missing signers, invalid signatures, swapped first coins, wrong birth heights and duplicate spends.

@@ -302,6 +302,14 @@ All three nodes agreed on each block hash. The P2MR-only node refused to relay t
 
 After a one-block reorg, DMB restored both spends to its mempool. After a 12-block reorg removed the record, it kept only the native spend. A 107-block reorg crossed both activations. The native spend needed resubmission. All three nodes then agreed at 2,207. Across the three compatible runs, all 21 level-4 `verifychain` checks passed. These tests used one DMB node and did not test public peer discovery.
 
+#### Relay between two DMB nodes
+
+A separate local regtest used two DMB nodes and one P2MR-only node. The P2MR-only node forwarded a native payment and rejected the sweep. It could still share the address of the other DMB node. The first discovery run timed out after 60 seconds. On retry, the address arrived after 49 seconds. The DMB nodes then connected automatically and exchanged the sweep directly. These times came from a controlled local network.
+
+**No new service flag is required.** Both node types advertised `0x0d`. An experimental bit made a peer's claim of DMB support visible at handshake time but gave it no priority. Keep normal discovery enabled and use `-addnode` for a known DMB relay peer during rollout.
+
+In a separate run, the direct connection opened after the first broadcast. The receiver still lacked the sweep three seconds later. Resending the same signed bytes worked without a new signature. The receiver later sent a higher-fee replacement back. Both block templates included it. See the [DMB relay results](DIP-DMB.md#relay-between-two-dmb-nodes) for details.
+
 ## Wallet safety
 
 Wait for activation. Restore the keys and check the address before accepting deposits. For D, test recovery of both keys. A normal P2PKH payment reveals the public key when broadcast.
