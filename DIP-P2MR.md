@@ -47,7 +47,7 @@ flowchart TD
 
 ![Four independent single-leaf P2MR addresses. A uses P-521, B uses SHRINCS, C uses Falcon-1024 and D requires both SHRINCS and Falcon-1024.](p2mr-overview.png)
 
-Each column shows a different address. To change policy, spend the coins to a new address. Policy A is classical. The term “post-AI” describes the motivation for the proposal and gives no security guarantee.
+Each column shows a different address. To change policy, spend the coins to a new address. The term “post-AI” describes the motivation for the proposal and gives no security guarantee.
 
 ## Specification
 
@@ -60,8 +60,6 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 | Before `H_P` | No P2MR protection | Existing rules | Unavailable |
 | From `H_P` until any later DMB activation | Four policies enforced | Still valid | Optional and opaque |
 | At and after a separately approved DMB activation | Same four policies | Subject to [DMB](DIP-DMB.md) | Mandatory for covered spends |
-
-Wallets must wait for activation before sending funds to P2MR. Later leaf activations leave policies A through D unchanged.
 
 ### Witness container
 
@@ -106,9 +104,9 @@ K = 37da5d10f981e8534e79960bd34ff16c60eac9d09c19ba7d52f06947b694acdb
 R = 4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca
 ```
 
-### Future Leaf Versions
+### Future leaf versions
 
-A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2` and reserves the even versions from `d4` through `fe`. Reject all other versions.
+A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2` and reserves the even versions from `d4` through `fe`. Reject all other versions. Later leaf activations leave policies A through D unchanged.
 
 **Example — 2-of-3 SHRINCS.** Suppose a later soft fork activates `d4` for this rule. Alice, Bob and Carol each have a different SHRINCS key. Their wallet creates one address that commits to all three keys and requires two signatures.
 
@@ -117,7 +115,7 @@ A later soft fork can add a new signature algorithm or a rule that requires seve
 | Alice and Bob, Alice and Carol, or Bob and Carol | Accept if both signatures are valid |
 | Alice alone, even if she signs twice | Reject |
 
-The node checks two distinct key positions and both signatures. Two stateless signatures cost 1,500 units under the current budget. This example does not assign or activate `d4`.
+The node checks two distinct key positions and both signatures. Two stateless signatures cost 1,500 units under the current budget.
 
 **Do not use a reserved version before activation.** Anyone who knows the leaf body can satisfy the root check without a signature. Wallets must wait for activation before issuing an address for that version. A sender cannot tell the version from the address alone.
 
@@ -164,30 +162,15 @@ For each active leaf, add the cost of every required signature. Read the SHRINCS
 
 Use checked 64-bit sums. Reject overflow and totals above a limit. Equality passes. Charge the same amount on cache hits. Apply input and transaction limits to mempool entries and all limits to block templates and blocks.
 
-Let `H_D` be the first block enforcing DMB. From `H_P`, count native P2MR spends. Only after DMB activates do upgraded nodes also count the [DMB transaction cost](DIP-DMB.md#verification-budget). Both share **one block budget**.
-
-From `H_D`, a DMB sweep can mix 33-byte compressed and 65-byte uncompressed P2PKH keys. Keep the original bytes for P2PKH and the commitment. Only the [MuSig2 signer list](DIP-DMB.md#canonical-key-list-and-joint-authorization) combines different encodings of the same point.
-
-Charge **50 + 24 × n** units once per sweep for joint verification. Count all inputs in `n`, even when one key signs for several inputs. Add the SHRINCS and legacy hashing charges from the [DMB formula](DIP-DMB.md#verification-budget). Native P2MR spends pay no DMB charge.
+From `H_P`, count native P2MR spends. If [DMB](DIP-DMB.md#verification-budget) activates later, its sweep costs share the **same block budget**. Native P2MR spends pay no DMB charge.
 
 ### Block-wide budget precheck
 
 Check the whole block before starting or queuing any signature checks, including legacy checks.
 
-```mermaid
-flowchart LR
-    A["Read rules from parent"] --> B["Price every transaction"]
-    B --> C{"All limits met?"}
-    C -->|No| D["Reject before signatures"]
-    C -->|Yes| E["Run all spend checks"]
-    style D fill:#fee2e2,color:#7f1d1d,stroke:#b91c1c
-```
-
 1. Start at zero. Skip the coinbase input. Resolve previous outputs in transaction order using the parent UTXO view and temporary changes. Apply coinbase maturity. Reject missing inputs, forward references and double spends. Identify each policy from the spent output.
-2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. From `H_D`, include the [DMB sweep cost](DIP-DMB.md#block-wide-budget-precheck).
+2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After DMB activates, include the [DMB sweep cost](DIP-DMB.md#block-wide-budget-precheck).
 3. Check input and transaction limits. Add each transaction once. Reject totals above 400,000. On success, use the same parent and block for full validation. Discard temporary accounting on every exit.
-
-**Mixed block example.** A stateful DMB sweep with 560 inputs and one P2MR output costs 39,450 units. Ten such sweeps cost 394,500. Ten stateful policy D spends add 5,500 and reach exactly 400,000. One more raises the total to 400,550. Reject that block before checking signatures. This example uses calculated costs.
 
 ### P2PKH witness reservation
 
@@ -216,16 +199,9 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 - Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
 - Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
 
-## Test results
+## Calibration
 
-The tests cover different builds and activation heights. Each result applies to its own setup. The [DMB comparison](DIP-DMB.md#outbound-peer-preference-tests) gives the full relay results.
-
-<details>
-<summary>Signature costs and future leaf tests</summary>
-
-### Verification benchmarks
-
-Earlier single-input tests used the SHRINCS prototype at `a932417e9` and Core `13ab626ec` for transaction sizes. Each transaction had one P2MR output and no annex. Times below cover signatures only. The last column shows the 95th percentile across samples.
+Single-input tests used the SHRINCS prototype at `a932417e9` and Core `13ab626ec` for transaction sizes. Each transaction had one P2MR output and no annex. Times cover signatures only.
 
 | Policy | SHRINCS mode | Units | Weight (WU) | Median (µs) | 95th percentile (µs) |
 |---|---|---:|---:|---:|---:|
@@ -238,102 +214,23 @@ Earlier single-input tests used the SHRINCS prototype at `a932417e9` and Core `1
 | D | Stateful, depth 255 | 550 | 8,203 | 161.1 | 178.6 |
 | D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 |
 
-Native calibration used 200 units for about 50 µs of depth-one SHRINCS work. Rounding Falcon's 95th percentile up at that rate gives 350 units in steps of 50. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
+200 units correspond to about 50 µs of depth-one SHRINCS work. Falcon's 95th percentile, rounded up in steps of 50 at that rate, gives 350 units. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
 
-### DMB sweep benchmarks
+### Future leaf and precheck tests
 
-A local build based on `a932417e9` ran full `ConnectBlock` checks with one sweep per block. Each case had five warm-ups and 61 measured runs. Mixed inputs alternated between compressed and uncompressed keys. The last column shows the higher MuSig2 95th percentile across the two SHRINCS modes. It is included in the full times.
+Two local builds of `a932417e9` checked the same 25 candidate blocks. The earlier build treated `d4` as reserved. The upgraded build enforced the [2-of-3 SHRINCS](#future-leaf-versions) example from test height 2,200. This assignment applied only to the experiment.
 
-**The 663-input rows show diagnostic runs with the transaction limit disabled.** Normal validation rejected these sweeps before signature checks.
+- **Compatibility.** The earlier build accepted all 13 blocks the upgraded build accepted. After activation, all three signing pairs passed. The upgraded build rejected missing, repeated or invalid signatures. Both builds rejected a wrong root. All 30 `DisconnectBlock` calls restored the expected coins.
+- **Budget.** With 400 units per stateful 2-of-3 input, 100 inputs (40,000 units) passed and 101 failed. A block at exactly 400,000 units passed. One more policy B input (400,200) failed.
+- **Precheck.** Without it, the prototype checked 2,000 signatures before rejecting the 400,200-unit block in 121.89 ms. With the [block-wide precheck](#block-wide-budget-precheck), it rejected the block in 3.94 ms with zero signature checks and zero queued jobs. Timings are single samples.
 
-| Inputs | Legacy keys | Stateful median (ms) | Stateless median (ms) | Joint p95 (ms) |
-|---:|---|---:|---:|---:|
-| 512 | Compressed | 98.543 | 94.672 | 23.069 |
-| 512 | Uncompressed | 94.822 | 91.675 | 21.662 |
-| 512 | Mixed | 94.460 | 94.841 | 23.921 |
-| 663 | Compressed | 140.946 | 146.647 | 30.469 |
-| 663 | Uncompressed | 139.633 | 140.492 | 27.064 |
-| 663 | Mixed | 140.255 | 144.273 | 27.795 |
+### Legacy node compatibility
 
-The timing runs used the previous price. A [separate replay](DIP-DMB.md#connectblock-tests) checked the new charge of `50 + 24 × n`. All three formats passed at 512 inputs with 34,042 stateful or 34,592 stateless units. At 663 inputs, both costs exceeded 40,000 units (51,964 and 52,514). These are local test results. They do not establish a worst-case validation time.
+Use `IsWitnessEnabled` for both block checks and the coinbase witness commitment, so P2MR alone turns on SegWit.
 
-### ConnectBlock tests
+Legacy Core `13ab626ec` still reads the old SegWit deployment state. With default regtest settings it [advertised](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/init.cpp#L1633-L1642) `NODE_WITNESS`, received full blocks and rejected them with `unexpected-witness`. With continuous signalling for the old SegWit bit, its [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3163) also rejected the stripped activation block with `bad-witness-nonce-size`.
 
-Two local builds of the Dogecoin SegWit prototype (`a932417e9`) checked the same 25 candidate blocks. The earlier build treated `d4` as reserved. The upgraded build enforced [2-of-3 SHRINCS](#future-leaf-versions) from test height 2,200. This height and leaf assignment apply only to the experiment.
-
-**Compatibility.** The earlier build accepted all 13 blocks that the upgraded build accepted, plus eight others. Both rejected four. After activation, all three signing pairs passed. The upgraded build rejected a missing, repeated or invalid signature. Both builds rejected a wrong root.
-
-**Reorganization.** The test disconnected blocks 2,200 and 2,199 using the undo records on disk. It checked that the original coins returned, then connected another branch. The upgraded build accepted an unsigned opening at 2,199, rejected one at 2,200 and accepted a valid pair there. All 30 calls to `DisconnectBlock` restored the expected coin state.
-
-**Verification budget.** Each stateful 2-of-3 input cost 400 units. Each stateful policy B input cost 200 units.
-
-| Upgraded build | Units | Result |
-|---|---:|---|
-| One transaction with 100 threshold inputs | 40,000 | Pass |
-| One transaction with 101 threshold inputs | 40,400 | Reject |
-| One block with 999 threshold inputs and two policy B inputs | 400,000 | Pass |
-| Same block with an invalid final signature | 400,000 | Reject |
-| Same valid block plus one more policy B input | 400,200 | Reject |
-
-At 400,200 units, the prototype checked 2,000 signatures before rejecting the block in 121.89 ms. The [block-wide precheck](#block-wide-budget-precheck) rejected it in 3.94 ms with zero signature checks. With parallel verification enabled, it also queued zero jobs.
-
-The test ran 150 full `ConnectBlock` calls across both builds and three verification modes. Timings are single samples. The test used synthetic regtest history and switched branches manually. It did not test peer relay, automatic chain selection or activation voting.
-
-</details>
-
-<details>
-<summary>Two-stage activation, reorganizations and mining</summary>
-
-### Two-stage soft fork tests
-
-A separate local regtest experiment activated P2MR at height 2,190 and DMB at 2,200. These heights were for testing only. Three builds checked the same 40 block hashes. The test chain did not signal for the old SegWit deployment.
-
-| Build | Block data received | Candidates accepted |
-|---|---|---:|
-| Legacy Core `13ab626ec` | Witness data removed | 40 of 40 |
-| P2MR-only, based on `a932417e9` | Full block | 36 of 40 |
-| Same prototype with DMB checks | Full block | 30 of 40 |
-
-Both earlier builds accepted every block the DMB build accepted. The patched P2MR-only build checked the reserved witness format. The DMB test used compressed keys and a coinbase proof with no Merkle siblings. Other legacy key encodings and publication routes were outside this experiment. Four checks failed before `ConnectBlock`, leaving 116 full calls.
-
-The first test used manual mempool checks. All 72 block disconnects restored the expected coins, but some pending transactions stayed in the pool after the rules changed. The follow-up tests below added automatic checks.
-
-#### One SegWit activation
-
-Use `IsWitnessEnabled` for both block checks and the coinbase witness commitment. P2MR turns on SegWit. DMB uses it later. The prototype stopped creating witness commitments just because the old SegWit timeout was nonzero.
-
-With continuous signalling for the old SegWit bit, legacy Core rejected the stripped block at 2,190 with `bad-witness-nonce-size`. Its [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3163) still read the old deployment state even when `IsWitnessEnabled` returned false.
-
-Mainnet and testnet already set the old timeout to zero in this revision. For a fresh regtest chain, the legacy test build set it to zero **before** [copying the settings](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430). The runtime override missed the copies used from heights 10 and 20. Only the early change fixed the rejection in this test. Upgrading a new node cannot change the rules an old peer enforces.
-
-#### Automatic mempool checks
-
-Use the selected branch to check the next block’s rules. A temporary tip during a reorg can drop a valid sweep. Recheck maturity and inclusion even if DMB stays active. The [DMB reorg tests](DIP-DMB.md#automatic-mempool-checks) show which payments returned to the pool.
-
-#### Mining payouts and templates
-
-P2PKH rewards stop at DMB activation. Check the Dogecoin coinbase and request new work after a tip change. A previous job can still confirm an older payment. See the [mining tests](DIP-DMB.md#auxpow-and-rpc-template-cache-tests).
-
-</details>
-
-<details>
-<summary>Peer compatibility and wallet relay</summary>
-
-#### Three-node P2P tests
-
-Four local regtest runs used three independent `dogecoind` processes. Each had its own chainstate and mempool. After a shared history through 2,098, only one node received each new block or transaction by RPC. The others used TCP. P2MR activated at 2,100 and DMB at 2,200 in the experimental builds.
-
-**Legacy witness conflict.** With default regtest settings, legacy Core `13ab626ec` [advertised](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/init.cpp#L1633-L1642) `NODE_WITNESS` (services `0x0d`). It received the full block at 2,100, rejected it with `unexpected-witness` and disconnected. This happened even though the old SegWit deployment had never activated.
-
-With `-bip9params=segwit:0:0`, the same legacy binary advertised `0x05` and received stripped blocks. Setting the old timeout to zero before copying the regtest settings also worked. The runtime option fixed the service advertisement in this test. It still missed the later settings in the [continuous signalling test](#one-segwit-activation).
-
-With stripped blocks, all three nodes agreed on valid block hashes. The P2MR-only node forwarded the block containing a sweep but declined the standalone sweep.
-
-#### Automatic wallet rebroadcast
-
-A DMB wallet can announce a pending sweep when a compatible outbound peer connects. It sends the same signed transaction and uses no new SHRINCS position. In [16 local trials](DIP-DMB.md#outbound-peer-preference-tests), 11 sweeps arrived automatically and five needed a known peer. The optional `NODE_DMB` hint affects peer selection only. It cannot guarantee delivery.
-
-</details>
+Mainnet and testnet already set the old SegWit timeout to zero in this revision. In regtest, `-bip9params=segwit:0:0` fixed the service advertisement but not the block check. Only setting the timeout to zero before the [settings are copied](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) fixed both. Upgraded nodes cannot change the rules an old peer enforces. With stripped blocks, legacy, P2MR-only and DMB builds agreed on every valid block in local tests.
 
 ## References
 

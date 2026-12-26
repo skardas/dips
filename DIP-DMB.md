@@ -168,23 +168,11 @@ The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this w
 
 ### Finding DMB peers
 
-**`NODE_DMB` is an optional hint for finding peers that relay sweeps.** `NODE_WITNESS` alone only tells us that a peer supports witness data. A DMB node with witness and transaction relay enabled may advertise `NODE_DMB`. A P2MR-only node leaves it unset. A peer can still decline a sweep. The flag changes no consensus rules and is never required at handshake.
+**`NODE_DMB` is an optional hint for finding peers that relay sweeps.** A DMB node with witness and transaction relay enabled may advertise it. A P2MR-only node leaves it unset. The flag changes no consensus rules, is never required at handshake and cannot guarantee delivery. The experimental build uses bit 24. No permanent bit is assigned. `-dmbrelay=0` disables the hint, peer preference and wallet trigger.
 
-The experimental build uses bit 24. No permanent bit is assigned. `-dmbrelay=0` disables the hint, peer preference and wallet trigger.
+**Peer selection.** If seven of eight automatic outbound slots are full and none is a DMB relay peer, sample up to 32 more addresses for the last slot and prefer one with DMB and witness support. Otherwise use the original candidate. Never disconnect a peer to make room.
 
-**Peer selection.** If seven of eight automatic outbound slots are full and none has a DMB relay peer, prefer one for the last slot. A peer that declines transaction relay does not count. Keep the first eligible candidate. If it lacks the hint, sample up to 32 more addresses locally for DMB and witness support. Apply the usual filters. Use the original candidate if no match appears. Never disconnect a peer to make room.
-
-### Automatic wallet rebroadcast
-
-The prototype can announce a pending sweep to a new peer without signing again. This is optional wallet behavior. It uses no new SHRINCS signing position and changes no consensus rules.
-
-1. After the first `verack` on a new outbound connection, Core calls `CWallet::DMBPeerReady` if both nodes advertise DMB and allow transaction relay. The peer must also advertise `NODE_WITNESS`. Inbound connections, short probes and one-time connections do not trigger this check. Core skips it during initial sync, block import and reindexing.
-2. The wallet looks for a single witness item starting with `DMS2` on the first input. All inputs must belong to this wallet and be spendable by it. The wallet skips confirmed, conflicted and abandoned transactions. The local mempool must already contain the same transaction ID and witness hash.
-3. The wallet queues an `inv` message for that peer. If the peer requests the transaction, Core sends the original signed bytes from the mempool. A queued announcement alone does not prove delivery.
-
-The wallet respects `-walletbroadcast=0`. To limit scans, the prototype skips new connections for five seconds after each wallet scan. It does not schedule a later retry for a skipped connection. This interval is experimental. These checks apply only to the connection event. Periodic wallet rebroadcast keeps its existing rules. A peer may associate a sweep with the sender.
-
-Keep normal discovery enabled. During rollout, the sender can use `-addnode` to open an outbound connection to a known DMB relay peer. See the [regtest comparison](#outbound-peer-preference-tests).
+**Wallet rebroadcast.** When a new outbound peer advertises `NODE_DMB`, `NODE_WITNESS` and transaction relay, the wallet may announce its pending sweeps from the mempool. It resends the original signed bytes and uses no new SHRINCS position. It respects `-walletbroadcast=0`. To limit scans, the prototype skips new connections for five seconds after each wallet scan and does not retry them later. This interval is experimental. A peer may associate a sweep with the sender. During rollout, `-addnode` to a known DMB relay peer is the reliable fallback.
 
 ### Older commitment preference
 
@@ -294,7 +282,7 @@ The checks include sponsor signatures. DMB adds aggregation work even with a sin
 
 ## Calibration and tests
 
-In local tests, [both earlier builds](#two-stage-soft-fork-tests) accepted all 30 blocks that passed DMB. The [wallet](#outbound-peer-preference-tests) delivered 11 of 16 sweeps without a known peer. Delivery means the receiver accepted the transaction into its mempool.
+In local tests, [both earlier builds](#two-stage-soft-fork-tests) accepted all 30 blocks that passed DMB. The [wallet](#outbound-peer-preference-tests) delivered 11 of 16 sweeps without a known peer.
 
 <details>
 <summary>Verification costs and block tests</summary>
@@ -343,11 +331,11 @@ The initial test used compressed keys and a coinbase proof with no siblings. Leg
 
 The first test restored the expected coins in all 72 disconnects. Two pending transactions needed manual checks. A legacy payment stayed after DMB activated, and a sweep stayed after DMB turned off. Both failed when submitted again.
 
-**Fee bump.** A stateless retry was larger. Raising the total fee from 1 to 1.5 DOGE failed because the fee per virtual byte fell. In a separate trial, raising it from 0.1 to 2 DOGE succeeded. These are test amounts. Wallets should price the full replacement before signing.
+**Fee bump.** A larger stateless retry can lower the fee rate and fail replacement even at a higher total fee. Price the full replacement before signing.
 
 #### One SegWit activation
 
-DMB uses the P2MR witness rules. Use the same `IsWitnessEnabled` check for blocks and coinbase commitments. The [P2MR activation test](DIP-P2MR.md#one-segwit-activation) explains the legacy regtest conflict and how to avoid it.
+DMB uses the P2MR witness rules. Use the same `IsWitnessEnabled` check for blocks and coinbase commitments. [Legacy node compatibility](DIP-P2MR.md#legacy-node-compatibility) explains the legacy regtest conflict and how to avoid it.
 
 #### Automatic mempool checks
 
@@ -379,21 +367,9 @@ In four later runs from regtest genesis, the local Core prototype selected the c
 
 Checking each temporary tip lost a valid sweep in the three-block test. Checking the selected branch fixed it. Core kept the first branch at equal work and rejected a higher-work branch with an invalid proof. All four runs passed level-4 `VerifyDB` and 57 template checks in total.
 
-#### Mining payouts and templates
-
-Before DMB activates, change every P2PKH Dogecoin payout. Check the actual coinbase in proposal mode, including after a reorg. This rule excludes the AuxPoW parent coinbase.
-
 #### AuxPoW and RPC template cache tests
 
-| Event | What the five local RPC tests showed |
-|---|---|
-| First DMB block | A P2PKH reward failed. P2SH worked. A patched `createauxblock` accepted P2MR and rejected the wrong network. |
-| Tip changed | Request fresh work. Both RPCs used the new tip. A one-block rollback restored both spends. A twelve-block rollback removed the sweep. |
-| Same tip, new transaction | The first observed refresh took 6 seconds for `getblocktemplate` and 61 for `createauxblock`. |
-| Stale job | Before refresh, `submitauxblock` returned true three times without adding a block to the active chain. After refresh the job was unknown. |
-| Fee bump | An older job confirmed the original sweep even after the pool received its replacement. |
-
-All five runs passed level-4 `VerifyDB`. These tests used synthetic parents and local RPC calls.
+In five local RPC tests, a P2PKH reward failed at the first DMB block while P2SH worked, and a patched `createauxblock` accepted P2MR. Check the actual coinbase in proposal mode and request fresh work after every tip change. With the same tip, the first observed template refresh took 6 seconds for `getblocktemplate` and 61 for `createauxblock`. Before refresh, `submitauxblock` returned true for a stale job without extending the active chain. An older job also confirmed the original sweep after the pool had received its replacement. All runs passed level-4 `VerifyDB`.
 
 </details>
 
@@ -402,42 +378,28 @@ All five runs passed level-4 `VerifyDB`. These tests used synthetic parents and 
 
 #### Three-node P2P tests
 
-Three separate nodes exchanged transactions and blocks over TCP. The [legacy witness setting](DIP-P2MR.md#three-node-p2p-tests) determined whether the oldest node could follow the chain.
+Three separate nodes exchanged transactions and blocks over TCP. The [legacy witness setting](DIP-P2MR.md#legacy-node-compatibility) determined whether the oldest node could follow the chain.
 
 | Event | Legacy with stripped blocks | P2MR-only | DMB |
 |---|---|---|---|
 | Pending ordinary P2PKH payment at activation | Kept | Kept | Removed |
-| Standalone native spend | Rejected | Accepted | Sent |
+| Standalone native spend | Rejected | Accepted | Originated and accepted |
 | Standalone sweep | Rejected | Rejected | Accepted |
 | Valid block containing both | Accepted | Accepted and forwarded | Accepted |
 
 After one block rolled back, DMB restored both spends. After twelve, the record disappeared and only the native spend remained. Both earlier nodes accepted a block that violated DMB. All three later selected the valid branch with more work.
 
-#### Relay between two DMB nodes
-
-A P2MR-only peer could share a DMB address but would not forward the sweep. After a direct connection opened, resending the same bytes delivered the sweep. Both DMB nodes then accepted the larger replacement. The optional service bit alone did not change peer selection.
-
 #### Outbound peer preference tests
 
-We ran 16 local trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender could choose from those 18 nodes and its own receiver. Each sender submitted a 1,227-byte sweep before it had a DMB connection. The test disconnected three of eight outbound peers twice and let Core refill the slots.
+We ran 16 local regtest trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender submitted a 1,227-byte sweep before it had a DMB connection. The test then disconnected three of eight outbound peers twice and let Core refill the slots. Delivery means the receiver accepted the complete transaction, including the witness, into its mempool.
 
-We checked the receiver's mempool six seconds after the second refill. In the first two setups, the test driver then resubmitted the sweep once by RPC. In the third, the driver submitted the sweep only once at the start. A real Dogecoin wallet handled rebroadcast. We checked all 1,227 bytes, including the witness, on each successful delivery.
-
-| Local regtest result | Normal selection | DMB preference | DMB preference + automatic wallet |
+| Result | Normal selection | DMB preference | DMB preference + automatic wallet |
 |---|---:|---:|---:|
 | DMB connection seen at least once | 7/16 | 16/16 | 16/16 |
-| DMB connection open at the check | 5/16 | 11/16 | 8/16 |
-| Delivered by the check, before any RPC retry | 0/16 | 0/16 | 11/16 |
-| Delivered without a known peer, address listed from the start | 5/8 | 5/8 | 7/8 |
-| Delivered without a known peer, address listed after all slots filled | 0/8 | 6/8 | 4/8 |
 | Delivered without adding a known peer | 5/16 | 11/16 | 11/16 |
-| Needed a known peer | 11/16 | 5/16 | 5/16 |
-| Delivered after all steps | 16/16 | 16/16 | 16/16 |
-| Separate trials with longer pauses, delivered without adding a peer | 3/4 | 4/4 | 4/4 |
+| Delivered after all steps, including RPC retries and known peers | 16/16 | 16/16 | 16/16 |
 
-In five wallet trials the connection closed after the announcement. Connecting to a known peer delivered all five sweeps. The wallet skipped inbound peers, peers without DMB support, unrelated funds and disabled broadcasting. After replacement it sent only the new sweep.
-
-The separate four-trial series used 20 nodes and longer pauses. These small local tests cannot predict mainnet delivery.
+Only the automatic wallet delivered sweeps without a manual RPC resubmission (11 of 16). In five wallet trials the connection closed after the announcement. These small local tests cannot predict mainnet delivery.
 
 </details>
 
