@@ -8,13 +8,13 @@
 | Type | Standards Track |
 | Status | Draft for discussion |
 | Deployment | First Dogecoin SegWit activation, together with P2MR |
-| Related proposal | [Doge Migration Bind](DIP-DMB.md), independently activated later |
+| Related proposal | [P2PKH Migration Key Binding](DIP-PMKB.md), independently activated later |
 
 ## What changes?
 
 Dogecoin would activate SegWit and Pay-to-Merkle-Root (P2MR) together. SegWit carries signatures in a separate part of a transaction called the **witness**. P2MR lets the receiver choose which signatures will be needed to spend the coins.
 
-Existing P2PKH addresses keep working. [DMB](DIP-DMB.md) would change those rules only if activated separately. P2MR can work on its own.
+Existing P2PKH addresses keep working. [PMKB](DIP-PMKB.md) would change those rules only if activated separately. P2MR can work on its own.
 
 **Draft status.** The original prototype and the patched test builds differ. The [release checklist](#before-activation) lists the remaining work. Do not send funds before activation.
 
@@ -41,7 +41,7 @@ flowchart TD
 | Policy | Required on every spend | Wallet consequence |
 |---|---|---|
 | A | ECDSA on P-521 | Small classical signature. No post-quantum protection. |
-| B | SHRINCS | One hash-based signing key. This is the root format used by DMB. |
+| B | SHRINCS | One hash-based signing key. This is the root format used by PMKB. |
 | C | Falcon-padded-1024 | One lattice-based signing key. |
 | D | SHRINCS **and** Falcon-padded-1024 | Generate independent keys. Losing either key without a usable backup locks the funds. |
 
@@ -58,8 +58,8 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 | Candidate block | Native P2MR | Ordinary P2PKH spending | Reserved P2PKH witness |
 |---|---|---|---|
 | Before `H_P` | No P2MR protection | Existing rules | Unavailable |
-| From `H_P` until any later DMB activation | Four policies enforced | Still valid | Optional and opaque |
-| At and after a separately approved DMB activation | Same four policies | Subject to [DMB](DIP-DMB.md) | Mandatory for covered spends |
+| From `H_P` until any later PMKB activation | Four policies enforced | Still valid | Optional and opaque |
+| At and after a separately approved PMKB activation | Same four policies | Subject to [PMKB](DIP-PMKB.md) | Mandatory for covered spends |
 
 ### Witness container
 
@@ -95,7 +95,7 @@ R             = T("TapLeaf", d2 || V(body))
 
 Flags must be zero. Each clause requires one signature from its sole committed key. Only the ordered suite lists A = [P-521], B = [SHRINCS], C = [Falcon] and D = [SHRINCS, Falcon] are valid. SHRINCS uses suite byte `04`. The P-521 and Falcon identifiers require allocation before interoperability testing. Reject unknown suites, extra clauses, alternate orders, key paths, time locks inside the leaf and nonzero Merkle depth.
 
-**Policy B example.** For a 48-byte public key P, the 37-byte body is `00 01 04 01 01 || K(04,P)`. The root is `T("TapLeaf", d2 || 25 || body)`, with hexadecimal length `25`. This same function derives the DMB binding root without creating a funded output.
+**Policy B example.** For a 48-byte public key P, the 37-byte body is `00 01 04 01 01 || K(04,P)`. The root is `T("TapLeaf", d2 || 25 || body)`, with hexadecimal length `25`. This same function derives the PMKB binding root without creating a funded output.
 
 For a serialization-only test, let P be the 48 consecutive bytes from hex 00 through 2f. This fixture tests the commitment calculation only. It carries no claim of a spendable key.
 
@@ -162,27 +162,27 @@ For each active leaf, add the cost of every required signature. Read the SHRINCS
 
 Use checked 64-bit sums. Reject overflow and totals above a limit. Equality passes. Charge the same amount on cache hits. Apply input and transaction limits to mempool entries and all limits to block templates and blocks.
 
-From `H_P`, count native P2MR spends. If [DMB](DIP-DMB.md#verification-budget) activates later, its sweep costs share the **same block budget**. Native P2MR spends pay no DMB charge.
+From `H_P`, count native P2MR spends. If [PMKB](DIP-PMKB.md#verification-budget) activates later, its sweep costs share the **same block budget**. Native P2MR spends pay no PMKB charge.
 
 ### Block-wide budget precheck
 
 Check the whole block before starting or queuing any signature checks, including legacy checks.
 
 1. Start at zero. Skip the coinbase input. Resolve previous outputs in transaction order using the parent UTXO view and temporary changes. Apply coinbase maturity. Reject missing inputs, forward references and double spends. Identify each policy from the spent output.
-2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After DMB activates, include the [DMB sweep cost](DIP-DMB.md#block-wide-budget-precheck).
+2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After PMKB activates, include the [PMKB sweep cost](DIP-PMKB.md#block-wide-budget-precheck).
 3. Check input and transaction limits. Add each transaction once. Reject totals above 400,000. On success, use the same parent and block for full validation. Discard temporary accounting on every exit.
 
 ### P2PKH witness reservation
 
 This is the only exception for ordinary non-witness inputs. It is part of the first deployment even if the second DIP is never adopted.
 
-A non-coinbase transaction may carry a nonempty legacy witness only if **every** spent output is exactly `76 a9 14 <20 bytes> 88 ac`. Input zero must contain exactly one item beginning with ASCII `DMS2` and measuring **4 through 8,192 bytes inclusive**, including that prefix. Every other witness must be empty. All ordinary script checks still apply. An entirely empty witness remains valid.
+A non-coinbase transaction may carry a nonempty legacy witness only if **every** spent output is exactly `76 a9 14 <20 bytes> 88 ac`. The PMKB Witness on input zero must contain exactly one item beginning with ASCII `PMKB` (`50 4d 4b 42`) and measuring **4 through 8,192 bytes inclusive**, including that prefix. Every other witness must be empty. All ordinary script checks still apply. An entirely empty witness remains valid.
 
-Check the reservation against the complete spent-output vector. For a matching transaction, pass an empty witness view to the legacy script checker for input zero only. Preserve the original transaction for wtxid, weight, coinbase commitment and later DMB validation. Keep every legacy check enabled. All other inputs follow their usual witness rules. A first-DIP node must continue to recognize the reservation even after other nodes upgrade.
+Check the reservation against the complete spent-output vector. For a matching transaction, pass an empty witness view to the legacy script checker for input zero only. Preserve the original transaction for wtxid, weight, coinbase commitment and later PMKB validation. Keep every legacy check enabled. All other inputs follow their usual witness rules. A first-DIP node must continue to recognize the reservation even after other nodes upgrade.
 
-Before DMB activates, the bytes after the prefix are opaque. Nodes enforce the framing, weight and block commitment only. Reserved items are nonstandard by default. Wallets must not broadcast migration proofs in this interval. A node implementing only this DIP must accept a later, otherwise valid DMB block without understanding the proof.
+Before PMKB activates, the bytes after the prefix are opaque. Nodes enforce the framing, weight and block commitment only. Reserved items are nonstandard by default. Wallets must not broadcast migration proofs in this interval. A node implementing only this DIP must accept a later, otherwise valid PMKB block without understanding the proof.
 
-**Why reserve this space now?** Standard BIP 141 rejects a nonempty P2PKH witness. This exception lets DMB add checks later by narrowing what nodes already accept. Without the exception, the proposed later deployment would require changing the witness format or the upgrade plan.
+**Why reserve this space now?** Standard BIP 141 rejects a nonempty P2PKH witness. This exception lets PMKB add checks later by narrowing what nodes already accept. Without the exception, the proposed later deployment would require changing the witness format or the upgrade plan.
 
 ## Wallet safety
 
@@ -197,7 +197,7 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 - Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
 - Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
 - Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
-- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before DMB activation, show that a P2MR-only release accepts otherwise valid DMB blocks.
+- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before PMKB activation, show that a P2MR-only release accepts otherwise valid PMKB blocks.
 
 ## Calibration
 
@@ -230,7 +230,7 @@ Use `IsWitnessEnabled` for both block checks and the coinbase witness commitment
 
 Legacy Core `13ab626ec` still reads the old SegWit deployment state. With default regtest settings it [advertised](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/init.cpp#L1633-L1642) `NODE_WITNESS`, received full blocks and rejected them with `unexpected-witness`. With continuous signalling for the old SegWit bit, its [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3163) also rejected the stripped activation block with `bad-witness-nonce-size`.
 
-Mainnet and testnet already set the old SegWit timeout to zero in this revision. In regtest, `-bip9params=segwit:0:0` fixed the service advertisement but not the block check. Only setting the timeout to zero before the [settings are copied](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) fixed both. Upgraded nodes cannot change the rules an old peer enforces. With stripped blocks, legacy, P2MR-only and DMB builds agreed on every valid block in local tests.
+Mainnet and testnet already set the old SegWit timeout to zero in this revision. In regtest, `-bip9params=segwit:0:0` fixed the service advertisement but not the block check. Only setting the timeout to zero before the [settings are copied](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) fixed both. Upgraded nodes cannot change the rules an old peer enforces. With stripped blocks, legacy, P2MR-only and PMKB builds agreed on every valid block in local tests.
 
 ## References
 
