@@ -5,8 +5,8 @@ Dogecoin Standards Documents
 
 These two unnumbered drafts describe separate activation decisions.
 
-1. [Post-AI and post-quantum migration for Dogecoin](DIP-P2MR.md) introduces SegWit, four P2MR policies and the optional witness reservation.
-2. [Doge Migration Bind](DIP-DMB.md) uses that reservation for a later P2PKH migration rule.
+1. [Post-AI and post-quantum migration for Dogecoin](DIP-P2MR.md) introduces SegWit, four P2MR policies and the optional PMKB Witness for P2PKH inputs.
+2. [P2PKH Migration Key Binding](DIP-PMKB.md) uses that reservation for a later P2PKH migration rule.
 
 ## Upstream document conventions
 

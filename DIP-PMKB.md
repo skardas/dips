@@ -1,9 +1,9 @@
-# DMB — P2PKH migration with MuSig2 authorization and SHRINCS
+# PMKB - P2PKH Migration Key Binding with MuSig2 and SHRINCS
 
 | DIP field | Value |
 |---|---|
 | Number | Unassigned |
-| Short name | DMB |
+| Short name | PMKB |
 | Layer | Consensus (proposed soft fork) |
 | Type | Standards Track |
 | Status | Draft for discussion |
@@ -12,9 +12,11 @@
 
 ## What changes?
 
-Doge Migration Bind (DMB) lets a holder of old P2PKH coins approve a migration key before revealing the old public keys on chain. A **commitment** is a short public record of that approval. A **sweep** is the later transaction that spends the coins.
+The record tag and the PMKB Witness prefix both use ASCII `PMKB` (`50 4d 4b 42`). The tag identifies the OP_RETURN record. The prefix identifies the witness item on input zero. Both deployments must use the same prefix. This revision changes the signing domains too. For regtest, use a fresh chain and recreate approvals, records, proofs and sweeps. Keep previous backups and never reuse a stateful signing position. Historical measurements below refer to earlier prototypes and need to be repeated with these bytes.
 
-Once DMB activates, every P2PKH spend must use this process. New P2PKH outputs are forbidden. **There is no deadline to move existing coins.** DMB depends on the [witness reservation](DIP-P2MR.md#p2pkh-witness-reservation) in the first P2MR deployment.
+P2PKH Migration Key Binding (PMKB) lets a holder of old P2PKH coins approve a migration key before revealing the old public keys on chain. A **commitment** is a short public record of that approval. A **sweep** is the later transaction that spends the coins.
+
+Once PMKB activates, every P2PKH spend must use this process. New P2PKH outputs are forbidden. **There is no deadline to move existing coins.** PMKB depends on the [witness reservation](DIP-P2MR.md#p2pkh-witness-reservation) in the first P2MR deployment.
 
 This is a draft. See [what still needs testing](#before-activation).
 
@@ -27,7 +29,7 @@ flowchart TD
     A["60 DOGE · input 0"] --> C["One MuSig2 approval"]
     B["40 DOGE · input 1"] --> C
     C --> D["Miner publishes 36 bytes at block 100,000"]
-    D -->|"Wait 1,440 mainnet blocks"| E["Sweep at 101,440 or later if DMB is active"]
+    D -->|"Wait 1,440 mainnet blocks"| E["Sweep at 101,440 or later if PMKB is active"]
     E --> F["99.90 DOGE to a new policy D address"]
     E --> G["0.10 DOGE fee"]
     style D fill:#fff1cf,color:#603b00,stroke:#a86c00
@@ -46,7 +48,7 @@ Keep the original commitment and joint signature in all three cases. Normal repl
 
 ## Activation and delay
 
-Let `H_P` be the first P2MR block and `H_D` the first DMB block. Neither height is set. Require `H_D > H_P` and an active prerequisite on the candidate parent's chain.
+Let `H_P` be the first P2MR block and `H_D` the first PMKB block. Neither height is set. Require `H_D > H_P` and an active prerequisite on the candidate parent's chain.
 
 - **Before enforcement**, allow at least one delay period for preparation. P2PKH payments still work. Wallets may publish records. Move receiving, change and mining payouts to new addresses. Review refunds and pre-signed transactions.
 - **From enforcement**, reject every new exact P2PKH output, even zero-value outputs, change and Dogecoin coinbase rewards. Match only `76 a9 14 <20 bytes> 88 ac`. This rule also applies to transactions without P2PKH inputs. It excludes the AuxPoW parent coinbase and historical transactions in proofs.
@@ -64,7 +66,7 @@ Waiting gives the record time to survive shallow reorganizations. If a rival fir
 
 ## How to publish
 
-Back up the exact joint signature `S` and check that you can restore it. A seed alone may produce a different signature. Give the publisher only `"DMBU" || C`. Leave the first coin unspent. Use a zero-value output where possible.
+Back up the exact joint signature `S` and check that you can restore it. A seed alone may produce a different signature. Give the publisher only `"PMKB" || C`. Leave the first coin unspent. Use a zero-value output where possible.
 
 | Route | How to publish |
 |---|---|
@@ -82,7 +84,7 @@ If any spent output matches the exact P2PKH script, **all inputs must spend that
 
 ```text
 vin[0..n)    P2PKH    scriptSig = <ECDSA_ALL> <pk>
-vin[0]       witness = [ "DMS2" || PQKey || proof || S || SHRINCS_signature ]
+vin[0]       witness = [ "PMKB" || PQKey || proof || S || SHRINCS_signature ]
 vin[1..n)    witness = []
 vout[0..m)   payments
 ```
@@ -97,10 +99,10 @@ V(x) = CompactSize(len(x)) || x
 K = sorted unique serialized legacy public keys
 list(K) = CompactSize(count(K)) || V(K[0]) || ... || V(K[last])
 A = vin[0].prevout.txid_wire || vin[0].prevout.index:u32
-M = T("DogePQ/DMB/Authorization", genesis_wire || R || A || birth:u32 || list(K))
+M = T("DogePQ/PMKB/Authorization", genesis_wire || R || A || birth:u32 || list(K))
 S = 64-byte MuSig2 signature on M
-C = T("DogePQ/DMB/Record", M || S)
-scriptPubKey = 6a 24 44 4d 42 55 || C
+C = T("DogePQ/PMKB/Record", M || S)
+scriptPubKey = 6a 24 50 4d 4b 42 || C
 proof = h:u32 || position:u32 || vout:u32 || V(Tx_C) || block_branch
 ```
 
@@ -144,13 +146,13 @@ This rule needs no new permanent index. It cannot prevent a wallet from reusing 
 3. Put the signature in the witness. Sign each legacy input with ECDSA using `SIGHASH_ALL`.
 
 ```text
-prefix  = "DMS2" || PQKey || proof || S
+prefix  = "PMKB" || PQKey || proof || S
 input   = outpoint || amount:i64 || V(previous_scriptPubKey) || sequence:u32
 output  = amount:i64 || V(scriptPubKey)
 message = genesis_wire || version:i32 || locktime:u32
           || CompactSize(n) || input[0] || ... || input[n-1]
           || CompactSize(m) || output[0] || ... || output[m-1] || V(prefix)
-digest  = T("DogePQ/DMB2/Authorize", message)
+digest  = T("DogePQ/PMKB2/Authorize", message)
 ```
 
 Each outpoint uses the same encoding as `A`. The payment digest excludes the scriptSigs and the SHRINCS signature. The tag and prefix are literal protocol bytes.
@@ -164,15 +166,15 @@ Each outpoint uses the same encoding as `A`. The payment digest excludes the scr
 
 ### Why a later soft fork works
 
-The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this witness format as opaque data. DMB then adds restrictions. Every valid DMB block must still pass the earlier rules for the same parent. A P2MR-only peer may decline to relay the transaction. Validators must include witness and branch context in cache decisions.
+The [first deployment](DIP-P2MR.md#p2pkh-witness-reservation) must accept this witness format as opaque data. PMKB then adds restrictions. Every valid PMKB block must still pass the earlier rules for the same parent. A P2MR-only peer may decline to relay the transaction. Validators must include witness and branch context in cache decisions.
 
-### Finding DMB peers
+### Finding PMKB peers
 
-**`NODE_DMB` is an optional hint for finding peers that relay sweeps.** A DMB node with witness and transaction relay enabled may advertise it. A P2MR-only node leaves it unset. The flag changes no consensus rules, is never required at handshake and cannot guarantee delivery. The experimental build uses bit 24. No permanent bit is assigned. `-dmbrelay=0` disables the hint, peer preference and wallet trigger.
+**`NODE_PMKB` is an optional hint for finding peers that relay sweeps.** A PMKB node with witness and transaction relay enabled may advertise it. A P2MR-only node leaves it unset. The flag changes no consensus rules, is never required at handshake and cannot guarantee delivery. The experimental build uses bit 24. No permanent bit is assigned. `-pmkbrelay=0` disables the hint, peer preference and wallet trigger.
 
-**Peer selection.** If seven of eight automatic outbound slots are full and none is a DMB relay peer, sample up to 32 more addresses for the last slot and prefer one with DMB and witness support. Otherwise use the original candidate. Never disconnect a peer to make room.
+**Peer selection.** If seven of eight automatic outbound slots are full and none is a PMKB relay peer, sample up to 32 more addresses for the last slot and prefer one with PMKB and witness support. Otherwise use the original candidate. Never disconnect a peer to make room.
 
-**Wallet rebroadcast.** When a new outbound peer advertises `NODE_DMB`, `NODE_WITNESS` and transaction relay, the wallet may announce its pending sweeps from the mempool. It resends the original signed bytes and uses no new SHRINCS position. It respects `-walletbroadcast=0`. To limit scans, the prototype skips new connections for five seconds after each wallet scan and does not retry them later. This interval is experimental. A peer may associate a sweep with the sender. During rollout, `-addnode` to a known DMB relay peer is the reliable fallback.
+**Wallet rebroadcast.** When a new outbound peer advertises `NODE_PMKB`, `NODE_WITNESS` and transaction relay, the wallet may announce its pending sweeps from the mempool. It resends the original signed bytes and uses no new SHRINCS position. It respects `-walletbroadcast=0`. To limit scans, the prototype skips new connections for five seconds after each wallet scan and does not retry them later. This interval is experimental. A peer may associate a sweep with the sender. During rollout, `-addnode` to a known PMKB relay peer is the reliable fallback.
 
 ### Older commitment preference
 
@@ -190,7 +192,7 @@ A node may apply this optional relay rule after activation. Miners can still inc
 - **A fee bump does not cancel the first sweep.** A miner may still confirm it. Only sign replacements if either payment is acceptable.
 - Keep all recovery data through possible reorganizations. Never reopen a position. Recheck the proof and maturity if the record moves. A lost first coin or changed birth height may require a new record. Publishing again after disclosure can be unsafe.
 
-| Prototype indicator | Signature | DMS2 item with a 539-byte proof |
+| Prototype indicator | Signature | PMKB item with a 539-byte proof |
 |---|---:|---:|
 | 254 · stateful, depth 1 | 548 B | 1,203 B |
 | 253 · stateful, depth 2 | 564 B | 1,219 B |
@@ -208,7 +210,7 @@ Let `n` count **all inputs**, including repeated keys. Let `O` be the byte lengt
 L = 8 + CompactSizeLength(n) + 41 × n + O + 25 + 4
 Q = 200 for stateful SHRINCS or 750 for stateless SHRINCS
 J(n) = 50 + 24 × n
-DMB_cost = Q + J(n) + n × ((L + 511) div 512)
+PMKB_cost = Q + J(n) + n × ((L + 511) div 512)
 ```
 
 Charge the same 24 units per input for all key formats. Two inputs from one signer still count as two inputs. Use checked 64-bit arithmetic. Integer division rounds down. The 8 bytes cover version and locktime. Each input contributes 41 bytes with an empty script. Add 25 bytes for the current P2PKH script and 4 for the hash type. Exclude scriptSigs and witness data.
@@ -244,7 +246,7 @@ Check relay policy separately. In the [block tests](#connectblock-tests), a 663-
 
 Compare [proposal #14 at ec8cfeb](https://github.com/dogecoin/dips/blob/ec8cfebb1795dff8b4c302368f343e75dff9a594/dip-xanimo-pqrescue.mediawiki) with this draft.
 
-| Question | Proposal #14 | DMB |
+| Question | Proposal #14 | PMKB |
 |---|---|---|
 | Which coins? | Eligible P2PKH and P2SH | Exact P2PKH only |
 | What is published? | One claim per key or script, 92 bytes per output | One 47-byte output per batch |
@@ -255,20 +257,20 @@ Compare [proposal #14 at ec8cfeb](https://github.com/dogecoin/dips/blob/ec8cfebb
 | How long is the wait? | Parameter still open | 1,440 mainnet blocks |
 | Can new P2PKH outputs be created? | No general ban | Forbidden at enforcement |
 
-A leaked public key can allow someone to file a rival claim under #14. Spending still requires a legacy signature. DMB requires joint approval before publication while the old signing keys remain secure. A signer with enough access can still prepare a rival record. MuSig2 is classical and gives no independent proof of possession for each secret. It cannot restore secrecy to exposed keys.
+A leaked public key can allow someone to file a rival claim under #14. Spending still requires a legacy signature. PMKB requires joint approval before publication while the old signing keys remain secure. A signer with enough access can still prepare a rival record. MuSig2 is classical and gives no independent proof of possession for each secret. It cannot restore secrecy to exposed keys.
 
 ### Example with 16 addresses
 
-Assume one 148-byte input per key, one common P2MR destination and a stateful policy B sponsor for each publication. A dedicated publication costs 302 virtual bytes (vB) for DMB or 347 vB for one claim. The DMB sweep uses the 539-byte proof.
+Assume one 148-byte input per key, one common P2MR destination and a stateful policy B sponsor for each publication. A dedicated publication costs 302 virtual bytes (vB) for PMKB or 347 vB for one claim. The PMKB sweep uses the 539-byte proof.
 
 | Migration | Publications + sweeps | Publication vB | Sweep vB | Total vB | ECDSA + SHRINCS + joint checks |
 |---|---:|---:|---:|---:|---:|
 | #14, separate claims | 16 + 1 | 5,552 | 2,421 | 7,973 | 16 + 16 + 0 |
-| DMB, stateful | 1 + 1 | 302 | 2,727 | 3,029 | 16 + 2 + 1 |
-| DMB, stateless | 1 + 1 | 302 | 4,035 | 4,337 | 16 + 2 + 1 |
+| PMKB, stateful | 1 + 1 | 302 | 2,727 | 3,029 | 16 + 2 + 1 |
+| PMKB, stateless | 1 + 1 | 302 | 4,035 | 4,337 | 16 + 2 + 1 |
 | #14, bundled claims | 1 + 1 | 1,727 | 2,421 | 4,148 | 16 + 1 + 0 |
 
-The checks include sponsor signatures. DMB adds aggregation work even with a single joint signature. Bundled claims assume a miner accepts multiple data outputs despite [relay policy](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.cpp#L116). They are smaller than stateless DMB in this example. These sizes exclude service fees.
+The checks include sponsor signatures. PMKB adds aggregation work even with a single joint signature. Bundled claims assume a miner accepts multiple data outputs despite [relay policy](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/policy/policy.cpp#L116). They are smaller than stateless PMKB in this example. These sizes exclude service fees.
 
 ## Before activation
 
@@ -282,7 +284,7 @@ The checks include sponsor signatures. DMB adds aggregation work even with a sin
 
 ## Calibration and tests
 
-In local tests, [both earlier builds](#two-stage-soft-fork-tests) accepted all 30 blocks that passed DMB. The [wallet](#outbound-peer-preference-tests) delivered 11 of 16 sweeps without a known peer.
+In local tests, [both earlier builds](#two-stage-soft-fork-tests) accepted all 30 blocks that passed PMKB. The [wallet](#outbound-peer-preference-tests) delivered 11 of 16 sweeps without a known peer.
 
 <details>
 <summary>Verification costs and block tests</summary>
@@ -317,11 +319,11 @@ The first two timing columns cover full `ConnectBlock` calls after the contextua
 
 ### Two-stage soft fork tests
 
-In a separate local regtest experiment, P2MR activated at height 2,190 and DMB at 2,200. A miner included the record in the Dogecoin coinbase at 2,190. The sweep used two old keys, one MuSig2 approval and a SHRINCS payment signature.
+In a separate local regtest experiment, P2MR activated at height 2,190 and PMKB at 2,200. A miner included the record in the Dogecoin coinbase at 2,190. The sweep used two old keys, one MuSig2 approval and a SHRINCS payment signature.
 
-The initial test used compressed keys and a coinbase proof with no siblings. Legacy accepted 40 of 40 blocks, P2MR-only accepted 36 and DMB accepted 30. Both earlier builds accepted all 30. The chain did not signal for the old SegWit deployment. [Later tests](#connectblock-tests) covered both key formats.
+The initial test used compressed keys and a coinbase proof with no siblings. Legacy accepted 40 of 40 blocks, P2MR-only accepted 36 and PMKB accepted 30. Both earlier builds accepted all 30. The chain did not signal for the old SegWit deployment. [Later tests](#connectblock-tests) covered both key formats.
 
-| Candidate at height 2,200 | P2MR-only | DMB |
+| Candidate at height 2,200 | P2MR-only | PMKB |
 |---|---|---|
 | Valid sweep with a record from 2,190 | Accept | Accept |
 | Record from 2,191, only nine blocks old | Accept | Reject |
@@ -329,21 +331,21 @@ The initial test used compressed keys and a coinbase proof with no siblings. Leg
 | Ordinary P2PKH spend or a new P2PKH mining reward | Accept | Reject |
 | Valid sweep and a separate native P2MR spend | Accept | Accept |
 
-The first test restored the expected coins in all 72 disconnects. Two pending transactions needed manual checks. A legacy payment stayed after DMB activated, and a sweep stayed after DMB turned off. Both failed when submitted again.
+The first test restored the expected coins in all 72 disconnects. Two pending transactions needed manual checks. A legacy payment stayed after PMKB activated, and a sweep stayed after PMKB turned off. Both failed when submitted again.
 
 **Fee bump.** A larger stateless retry can lower the fee rate and fail replacement even at a higher total fee. Price the full replacement before signing.
 
 #### One SegWit activation
 
-DMB uses the P2MR witness rules. Use the same `IsWitnessEnabled` check for blocks and coinbase commitments. [Legacy node compatibility](DIP-P2MR.md#legacy-node-compatibility) explains the legacy regtest conflict and how to avoid it.
+PMKB uses the P2MR witness rules. Use the same `IsWitnessEnabled` check for blocks and coinbase commitments. [Legacy node compatibility](DIP-P2MR.md#legacy-node-compatibility) explains the legacy regtest conflict and how to avoid it.
 
 #### Automatic mempool checks
 
-A reorg can briefly turn DMB off while Core disconnects blocks. Removing sweeps at each temporary tip can lose a valid payment. The revised prototype uses the following local policy. It needs no new permanent index.
+A reorg can briefly turn PMKB off while Core disconnects blocks. Removing sweeps at each temporary tip can lose a valid payment. The revised prototype uses the following local policy. It needs no new permanent index.
 
-1. Keep P2MR witness checks in `UpdateTip`. At the end of each `ActivateBestChainStep`, check DMB if its activation state changed or the step disconnected any blocks. Use the selected tip while Core still holds `cs_main`.
+1. Keep P2MR witness checks in `UpdateTip`. At the end of each `ActivateBestChainStep`, check PMKB if its activation state changed or the step disconnected any blocks. Use the selected tip while Core still holds `cs_main`.
 2. Check the migration witness format and output rules for the next block. Remove invalid transactions and their descendants. This assumes P2MR-only nodes refuse to relay unverified sweeps.
-3. After a reorg, run `removeForReorg` even if DMB stayed active. Recheck the record, Merkle proof, first coin's creation height and delay on the selected branch. Only an unchanged sweep already verified under DMB can reuse its signature results during cleanup.
+3. After a reorg, run `removeForReorg` even if PMKB stayed active. Recheck the record, Merkle proof, first coin's creation height and delay on the selected branch. Only an unchanged sweep already verified under PMKB can reuse its signature results during cleanup.
 
 For example, the next block moved from 2,201 back to 2,200. The regtest delay was 10 blocks. We tested each record separately.
 
@@ -352,11 +354,11 @@ For example, the next block moved from 2,201 back to 2,200. The regtest delay wa
 | 2,190 | 11 blocks | 10 blocks | Keep the sweep |
 | 2,191 | 10 blocks | 9 blocks | Remove the sweep |
 
-Activation removed a legacy payment and its child. A separate P2MR spend stayed. An orphaned record failed both block and mempool checks. With old signalling on and off, both earlier builds accepted all 32 DMB-valid candidates per run. All 156 disconnects were clean.
+Activation removed a legacy payment and its child. A separate P2MR spend stayed. An orphaned record failed both block and mempool checks. With old signalling on and off, both earlier builds accepted all 32 PMKB-valid candidates per run. All 156 disconnects were clean.
 
 #### ActivateBestChain tests
 
-In four later runs from regtest genesis, the local Core prototype selected the chain automatically. P2MR activated at 2,100. DMB activated at 2,200 or, in the control runs, at 2,180. The record was in block 2,190. These heights were for testing only.
+In four later runs from regtest genesis, the local Core prototype selected the chain automatically. P2MR activated at 2,100. PMKB activated at 2,200 or, in the control runs, at 2,180. The record was in block 2,190. These heights were for testing only.
 
 | Blocks disconnected | Result with the revised checks |
 |---:|---|
@@ -369,7 +371,7 @@ Checking each temporary tip lost a valid sweep in the three-block test. Checking
 
 #### AuxPoW and RPC template cache tests
 
-In five local RPC tests, a P2PKH reward failed at the first DMB block while P2SH worked, and a patched `createauxblock` accepted P2MR. Check the actual coinbase in proposal mode and request fresh work after every tip change. With the same tip, the first observed template refresh took 6 seconds for `getblocktemplate` and 61 for `createauxblock`. Before refresh, `submitauxblock` returned true for a stale job without extending the active chain. An older job also confirmed the original sweep after the pool had received its replacement. All runs passed level-4 `VerifyDB`.
+In five local RPC tests, a P2PKH reward failed at the first PMKB block while P2SH worked, and a patched `createauxblock` accepted P2MR. Check the actual coinbase in proposal mode and request fresh work after every tip change. With the same tip, the first observed template refresh took 6 seconds for `getblocktemplate` and 61 for `createauxblock`. Before refresh, `submitauxblock` returned true for a stale job without extending the active chain. An older job also confirmed the original sweep after the pool had received its replacement. All runs passed level-4 `VerifyDB`.
 
 </details>
 
@@ -380,22 +382,22 @@ In five local RPC tests, a P2PKH reward failed at the first DMB block while P2SH
 
 Three separate nodes exchanged transactions and blocks over TCP. The [legacy witness setting](DIP-P2MR.md#legacy-node-compatibility) determined whether the oldest node could follow the chain.
 
-| Event | Legacy with stripped blocks | P2MR-only | DMB |
+| Event | Legacy with stripped blocks | P2MR-only | PMKB |
 |---|---|---|---|
 | Pending ordinary P2PKH payment at activation | Kept | Kept | Removed |
 | Standalone native spend | Rejected | Accepted | Originated and accepted |
 | Standalone sweep | Rejected | Rejected | Accepted |
 | Valid block containing both | Accepted | Accepted and forwarded | Accepted |
 
-After one block rolled back, DMB restored both spends. After twelve, the record disappeared and only the native spend remained. Both earlier nodes accepted a block that violated DMB. All three later selected the valid branch with more work.
+After one block rolled back, PMKB restored both spends. After twelve, the record disappeared and only the native spend remained. Both earlier nodes accepted a block that violated PMKB. All three later selected the valid branch with more work.
 
 #### Outbound peer preference tests
 
-We ran 16 local regtest trials per setup. Four DMB sender and receiver pairs shared 18 P2MR-only nodes. Each sender submitted a 1,227-byte sweep before it had a DMB connection. The test then disconnected three of eight outbound peers twice and let Core refill the slots. Delivery means the receiver accepted the complete transaction, including the witness, into its mempool.
+We ran 16 local regtest trials per setup. Four PMKB sender and receiver pairs shared 18 P2MR-only nodes. Each sender submitted a 1,227-byte sweep before it had a PMKB connection. The test then disconnected three of eight outbound peers twice and let Core refill the slots. Delivery means the receiver accepted the complete transaction, including the witness, into its mempool.
 
-| Result | Normal selection | DMB preference | DMB preference + automatic wallet |
+| Result | Normal selection | PMKB preference | PMKB preference + automatic wallet |
 |---|---:|---:|---:|
-| DMB connection seen at least once | 7/16 | 16/16 | 16/16 |
+| PMKB connection seen at least once | 7/16 | 16/16 | 16/16 |
 | Delivered without adding a known peer | 5/16 | 11/16 | 11/16 |
 | Delivered after all steps, including RPC retries and known peers | 16/16 | 16/16 | 16/16 |
 
@@ -409,16 +411,16 @@ Use mainnet genesis, PQKey bytes 00 through 2f from the policy B serialization e
 
 ```text
 R           = 4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca
-list(K)     = 01210323314d19b5eff3c387a420b92c3c3135995d268ece08076a59de4e4dc5356876
+list(K)     = 01210279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
 A           = 9420811b10571bd4d42e5935ab6c275bf438572764ff9a3bf6ecb2fb251bd10d00000000
 birth       = 64000000
-M           = 7aed3247ae71b82378539c9b66db3b411c5f4c56f8becfc764e81d4f0991020b
-xonly       = a3d5b2bb03e158d9dd4f28a160b791f95767e111ae8bde8276d9fe6bf339823f
-S           = 432c3a27b1d15b4ac7c832fdffc2993864ed994450d3f8340e52b07cf4f37f2a017501c170682f8942d1d730891b70c92f1f59ba86419d098163df8efcae91c4
-C           = b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39bef3b4e2e0ac
-scriptPubKey = 6a24444d4255b02a4cbb81432fe860d4ea5901066885e02fabfe4a1305268b39bef3b4e2e0ac
+M           = 800dda901295ce8e7c558188e11953488f4b33db42349645e0ede891ae6e21b3
+xonly       = f9d42fa32f8a46f1b0f07f3e5b3bbe83f9eec0aff5aa8c60b93486b1ac313572
+S           = cca54c9d09c4f4e90451a18722dc30a60f8df010442d148e8ce152ac55d263ffd5c73e8e99c61942a5db1fb824d5de569eef8ac91c789158640ca8eb38db28af
+C           = fa04aecbbcf5e92dc1548f6d50b25e39e4d23e3c0fe038af1d770ef399cc7980
+scriptPubKey = 6a24504d4b42fa04aecbbcf5e92dc1548f6d50b25e39e4d23e3c0fe038af1d770ef399cc7980
 ```
 
 ## Related work
 
-[DropKick](https://conduition.io/bitcoin/dropkick/) describes header-anchored commitments, batching and delayed disclosure. [BIP 327](https://bips.dev/327/) specifies MuSig2 signing and key aggregation. [BIP 340](https://bips.dev/340/) specifies signature verification. DMB applies the delayed disclosure design to Dogecoin’s reserved witness field and policy B commitment.
+[DropKick](https://conduition.io/bitcoin/dropkick/) describes header-anchored commitments, batching and delayed disclosure. [BIP 327](https://bips.dev/327/) specifies MuSig2 signing and key aggregation. [BIP 340](https://bips.dev/340/) specifies signature verification. PMKB applies the delayed disclosure design to Dogecoin’s reserved witness field and policy B commitment.
