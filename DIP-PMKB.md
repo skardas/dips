@@ -110,7 +110,7 @@ Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes
 
 ### Canonical key list and joint authorization
 
-A sweep can use compressed keys (33 bytes), uncompressed keys (65 bytes) or both. Keep the original bytes for each P2PKH check and for the commitment. Only the MuSig2 signer list uses compressed points throughout.
+Consensus accepts valid secp256k1 points in compressed (33 bytes, `02/03`), uncompressed (65 bytes, `04`) and hybrid (65 bytes, `06/07`) encodings. A hybrid prefix must match Y parity, `06` for even and `07` for odd. Relay policy may be stricter. Keep the original bytes for each P2PKH check and for the commitment. Only the MuSig2 signer list uses compressed points throughout.
 
 1. Read the public key bytes from every scriptSig. Sort in unsigned byte order and remove exact duplicates. This gives `K`. Keep the transaction inputs in their original order.
 2. Compute `M` using the full list. The first coin must be the one named by `A`. Read its creation height `birth` from the unspent coin. Require `0 ≤ birth < h`.
@@ -155,7 +155,9 @@ message = genesis_wire || version:i32 || locktime:u32
 digest  = T("DogePQ/PMKB2/Authorize", message)
 ```
 
-Each outpoint uses the same encoding as `A`. The payment digest excludes the scriptSigs and the SHRINCS signature. The tag and prefix are literal protocol bytes.
+Each outpoint uses the same encoding as `A`. The payment digest excludes the scriptSigs and the SHRINCS signature. The payment tag contains the literal ASCII `PMKB2`. The authorization and record tags retain `PMKB`, as does the four-byte witness prefix.
+
+For SHRINCS signing and verification use the same [profile and signature lengths](DIP-P2MR.md#shrincs-context-and-signer-encoding) as P2MR. The context is the 23 ASCII bytes `dogecoin/segwit-p2mr/v1`. Use the payment digest as M in the SHRINCS context encoding `00 17 || context || other_root || M`, with `sf_root` for stateless signatures and `sl_root` for stateful signatures. No context bytes appear in the witness.
 
 ## Node checks
 

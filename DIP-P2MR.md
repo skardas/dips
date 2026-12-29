@@ -93,7 +93,7 @@ body          = 00 || clause_count:u8 || clauses
 R             = T("TapLeaf", d2 || V(body))
 ```
 
-Flags must be zero. Each clause requires one signature from its sole committed key. Only the ordered suite lists A = [P-521], B = [SHRINCS], C = [Falcon] and D = [SHRINCS, Falcon] are valid. SHRINCS uses suite byte `04`. The P-521 and Falcon identifiers require allocation before interoperability testing. Reject unknown suites, extra clauses, alternate orders, key paths, time locks inside the leaf and nonzero Merkle depth.
+Flags must be zero. Each clause requires one signature from its sole committed key. Only the ordered suite lists A = [P-521], B = [SHRINCS], C = [Falcon] and D = [SHRINCS, Falcon] are valid. SHRINCS uses suite byte `04`. DogeGo profile v1 provisionally uses `05` for P-521 and `06` for Falcon-padded-1024. Network-wide allocation remains open. Changing a suite byte changes the commitment. Reject unknown suites, extra clauses, alternate orders, key paths, time locks inside the leaf and nonzero Merkle depth.
 
 **Policy B example.** For a 48-byte public key P, the 37-byte body is `00 01 04 01 01 || K(04,P)`. The root is `T("TapLeaf", d2 || 25 || body)`, with hexadecimal length `25`. This same function derives the PMKB binding root without creating a funded output.
 
@@ -133,7 +133,7 @@ For `d2`, require the stack `[hash_type, signer_items…, body, control, optiona
 
 1. Parse the body and require one of the four allowed clause lists.
 2. Require one signer item per clause in order. Each contains key index `00`, the public key and signature. Enforce the suite lengths and match each key commitment. Reject trailing data.
-3. For the initial draft use full-transaction signing with an empty hash-type item. Bind the genesis hash, transaction version, locktime, ordered input outpoints, amounts, previous scripts, sequences, outputs, input index, root, leaf and any annex. Use the prototype’s `DogePQ/SegWitSpend/v1` digest and `DogePQ/SegWitSign/v1` signer separation. Both D signatures must authorize the same spend digest.
+3. For the initial draft use full-transaction signing with an empty hash-type item. Bind the genesis hash, transaction version, locktime, ordered input outpoints, amounts, previous scripts, sequences, outputs, input index, root, leaf and any annex. Compute the [spend and signer digests](#spend-and-signer-digests) below. Both D signatures must authorize the same spend digest.
 4. Enforce the [shared verification budget](#shared-verification-budget) before signature verification, including both checks for policy D. Then verify every required signature.
 
 | Suite | Public key | Signature | Encoding |
@@ -141,6 +141,51 @@ For `d2`, require the stack `[hash_type, signer_items…, body, control, optiona
 | P-521 | 67 B | 132 B | Compressed SEC1, fixed-width r and s, low-S, SHA-512 over the signer digest |
 | SHRINCS | 48 B | 5,777 B stateless | Stateful length depends on the signature indicator |
 | Falcon-padded-1024 | 1,793 B | 1,280 B | Padded encoding only |
+
+### SHRINCS context and signer encoding
+
+In profile v1 a signer item is exactly `00 || public_key || signature`, with no inner length prefixes. SHRINCS v0.2.0 uses the fixed 23-byte ASCII context `dogecoin/segwit-p2mr/v1`. Split the public key into three 16-byte fields `pk_seed || sl_root || sf_root`. For signer digest M, the internal contextualized string is `00 17 || context || sf_root || M` in stateless mode and `00 17 || context || sl_root || M` in stateful mode. The prefix bytes are hexadecimal. The context is absent from the wire. The first signature byte is the indicator. Hex `ff` selects stateless mode. For every other indicator b, compute the exact length in bytes as follows.
+
+```text
+depth  = 255 - b
+width  = min(8, ceil(depth / 8))
+length = 17 + width + 514 + 16 * depth
+```
+
+### Spend and signer digests
+
+Use the tagged hash T and string encoding V from [Single-leaf commitment](#single-leaf-commitment). All integers below use little-endian encoding. Hashes are 32 raw bytes. Use wire order for the genesis hash and previous transaction hashes. H is single SHA256. Each H over a list hashes the concatenation in transaction order without a count. Amounts are in the smallest unit.
+
+```text
+prevouts  = H(concat(prev_txid || vout:u32))
+amounts   = H(concat(spent_value:i64))
+scripts   = H(concat(V(spent_scriptPubKey)))
+sequences = H(concat(sequence:u32))
+outputs   = H(concat(value:i64 || V(scriptPubKey)))
+msg       = 00 || genesis || 00 || version:i32 || locktime:u32
+         || prevouts || amounts || scripts || sequences || outputs
+         || spend_type:u8 || input_index:u32 || [H(V(annex))]
+         || leaf_hash || 00 || ff ff ff ff || R
+D_spend   = T("DogePQ/SegWitSpend/v1", msg)
+M         = T("DogePQ/SegWitSign/v1", suite:u8 || clause_index:u8 || K || D_spend)
+```
+
+The first two zero bytes denote epoch and hash type. The last zero denotes key version and the following four bytes encode the code separator position. Use spend type `02` without an annex and omit the bracketed field entirely. With an annex use `03` and include its hash, counting the initial `50` in the annex length. Indices start at zero. For the single active leaf, `leaf_hash = R`. K is the current clause’s key commitment.
+
+**Serialization vector.** Use the policy B example above for R and K, version 2, locktime 123, mainnet genesis (display hash `1a91e3dace36e2be3bf030a65679fe821aa1d6ef92e7c9902eb318182c355691`, reversed for serialization), and no annex. To test the two digest functions in isolation, supply a synthetic leaf hash of 32 bytes `ab` for both indices. This fixture is not a valid spend. Ranges below are inclusive hex byte sequences.
+
+| Input | Previous hash | vout | Sequence (hex) | Spent value | Spent script |
+|---|---|---:|---|---:|---|
+| 0 | `00..1f` | 1 | `fffffffd` | 1000000000 | `52 20` followed by R |
+| 1 | `20..3f` | 7 | `ffffffff` | 250000 | `76 a9 14`, twenty `11` bytes, `88 ac` |
+
+Output 0 pays 900000000 to `52 20` followed by 32 zero bytes. Output 1 pays 5 to `6a0401020304`.
+
+```text
+D_spend[0] = b068503c7ba377f582780ae07c64b7e00ea692bd3196ce40f6e5761123bc2b14
+D_spend[1] = 2410f8b2e3e94223e702c544262b6ddb8b04fef17785fee465a6cb837ffdf2f1
+M[0,04,00] = f43653055ade7f45da81c18ec0ad84792aeeef2886e08aa3a13e058b2df7b3ff
+```
 
 ### Shared verification budget
 
@@ -193,7 +238,7 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 ## Before activation
 
 - The original prototype lacks the P2PKH witness reservation and the four-policy restriction. Ship both in the first release. Keep existing finality rules.
-- Assign the P-521 and Falcon suite bytes. Specify the exact signing digest encoding, SHRINCS profile and signature lengths for each indicator. Publish test vectors and finalize costs and deployment rules.
+- Ratify suite assignments and the interoperability profile. Publish multi-client signing vectors and finalize costs and deployment rules.
 - Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
 - Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
 - Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
