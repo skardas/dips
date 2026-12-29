@@ -202,6 +202,25 @@ A node may apply this optional relay rule after activation. Miners can still inc
 
 The proof in this example is 12 bytes of fields, one length byte, a 141-byte stripped transaction and 385 bytes for a depth-12 branch. The total is 539 bytes. Stateless recovery allows at most 2,299 proof bytes. At depth 12, the stripped transaction can be at most 1,899 bytes. Check the actual publication before revealing keys.
 
+### What if two batches share a coin?
+
+Alice plans two sweeps, one for A, B, C and one for C, D, E. Publishing the records does not reserve the coins. When the first sweep confirms, it spends C. The second record requires C as its first input, so Alice can no longer use it. **D and E remain unspent.**
+
+```mermaid
+flowchart TD
+    A["Sweep A, B, C confirms"] --> B["C is spent"]
+    B --> C["Record for C, D, E cannot be used"]
+    C --> D["Publish a new record for D, E"]
+    D --> E["Wait 1,440 blocks on mainnet, then sweep D, E"]
+```
+
+What if Alice had put D first in the second batch (D, E, C)? She can reuse the mature record if D stays first and the inputs still cover exactly the same public key encodings.
+
+- **Same key and encoding.** Alice can sign a new sweep for D and E without waiting again.
+- **Three different keys.** D and E alone are missing C's key. Alice needs another unspent coin with that key encoding or a new record for D and E.
+
+**Plan separate batches from the start.** Use A, B, C and D, E. Let both records mature before revealing a shared public key. Otherwise, an attacker who recovers the old private key after disclosure could publish a competing record while Alice waits.
+
 ## Verification budget
 
 Use the [shared P2MR limits](DIP-P2MR.md#shared-verification-budget). One joint signature has a fixed size, but the node must process the keys. Each old ECDSA signature also requires hashing the legacy transaction again.
