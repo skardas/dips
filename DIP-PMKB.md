@@ -46,6 +46,21 @@ Publication leaves both coins unspent. The miner may charge separately. Alice sa
 
 Keep the original commitment and joint signature in all three cases. Normal replacement rules apply.
 
+### Can Alice pay Bob directly?
+
+Yes. The commitment binds Alice's SHRINCS migration key. Alice chooses the recipient when she signs the sweep. In the example above, Bob gives Alice his policy D P2MR address.
+
+```mermaid
+flowchart TD
+    A["Alice's committed SHRINCS key"] --> S["Alice signs the sweep"]
+    B["Alice's two old ECDSA keys"] --> S
+    S --> C["99.90 DOGE to Bob's P2MR address"]
+    S --> F["0.10 DOGE fee"]
+    style C fill:#dcfce7,color:#14532d,stroke:#15803d
+```
+
+Bob does not sign the sweep. He needs both of his policy D keys when he spends the new output. If someone changes Bob's address in transit, both the SHRINCS and ECDSA signatures fail verification.
+
 ## Activation and delay
 
 Let `H_P` be the first P2MR block and `H_D` the first PMKB block. Neither height is set. Require `H_D > H_P` and an active prerequisite on the candidate parent's chain.
