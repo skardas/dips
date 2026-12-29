@@ -221,6 +221,24 @@ What if Alice had put D first in the second batch (D, E, C)? She can reuse the m
 
 **Plan separate batches from the start.** Use A, B, C and D, E. Let both records mature before revealing a shared public key. Otherwise, an attacker who recovers the old private key after disclosure could publish a competing record while Alice waits.
 
+### Automatic Sweep Scheduling
+
+Alice wants to move coin A to P2MR. Her record C1 confirms in block 100. Assume PMKB is active and nobody else knows her old public key. Her wallet prepares the signed sweep and keeps it private. After block 1,539, the wallet broadcasts it for block 1,540, the first eligible block under the proposed mainnet delay.
+
+```mermaid
+flowchart TD
+    A["Block 100 · Alice publishes C1"] --> B["After block 1,539 · Wallet broadcasts the sweep"]
+    B --> C["Block 1,540 · Alice spends A"]
+    B --> D["Block 1,540 · A rival publishes C2"]
+    D --> E["Block 2,980 · C2 matures, but A is already spent"]
+```
+
+The broadcast reveals Alice's old public key. Suppose a rival immediately recovers her old private key and gets C2 into the same block as Alice's sweep. C2 must still wait 1,440 blocks. By then, Alice has already moved the funds to P2MR.
+
+**Scheduling does not guarantee confirmation.** If A remains unspent at block 2,980, both records can qualify. An earlier key disclosure can shorten Alice's lead.
+
+For batches sharing a key, wait until all records qualify for the next block before broadcasting any sweep. Track confirmations and rebroadcast as needed. After a reorganization, recheck the inputs, proof and maturity before broadcasting again.
+
 ## Verification budget
 
 Use the [shared P2MR limits](DIP-P2MR.md#shared-verification-budget). One joint signature has a fixed size, but the node must process the keys. Each old ECDSA signature also requires hashing the legacy transaction again.
