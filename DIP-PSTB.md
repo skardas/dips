@@ -132,10 +132,20 @@ Charge Q once to the commitment input and the remaining work at transaction leve
 |---|---|
 | Prepare | Verify activation, all keys, prevouts, birth heights, fee and destination. Prefer verified P2MR recipients. The root alone does not reveal the recipient's policy. Back up the exact signed T0, migration secret and state, network, B, inputs and funding outpoint. Test restoration. |
 | Wait | Keep T0, public keys and leaf data private. Check the active tip, all inputs, commitment amount and maturity before release. Wait for all batches sharing a key. A delay gives the owner a head start. A relay may prefer a conflicting sweep already in its pool with an older commitment, but miners can include any valid sweep. |
-| Fee or destination changes | A new T0 requires a new commitment and delay. A new plan cannot cancel a released payment. Avoid overlapping batches. An unavailable input invalidates the plan. |
+| Fee or destination changes | Changing the sweep fee or destination changes T0 and requires a new commitment and delay. To raise the package fee while keeping the sweep unchanged, see [optional CPFP](#optional-cpfp). A new plan cannot cancel a released payment. Avoid overlapping batches. An unavailable input invalidates the plan. |
 | Reorganization | A surviving outpoint with unchanged data needs a fresh age check. If legacy birth heights change, rebuild M. A replacement funding outpoint needs a fresh release signature. If funding disappears, stop and reassess exposure before restarting. |
 | Signing retry | Rebroadcast identical bytes where possible. Never reuse stateful signing positions. Follow P2MR backup rules. Prefer stateless signing when appropriate. |
 | Abandoned funding | The coin remains in the UTXO set. There is no refund, expiry or independent spend path. An abandoned plan can strand B permanently. Never assume a publisher can recover it. |
+
+### Optional CPFP
+
+A wallet can use child pays for parent (CPFP) to encourage miners to confirm a mature, unconfirmed sweep. The sweep is the parent. Its bytes, fee and signatures stay unchanged. Only the child needs a new signature or signatures. No new commitment or additional wait is needed. CPFP adds no consensus rule or mandatory output.
+
+1. **Plan before signing T0.** Prefer an existing P2MR change output the wallet can spend. If the sweep pays only Bob, Bob can use his output for CPFP. Alice cannot raise the fee herself unless she controls a spendable output. In the example above, adding change after signing would require a new plan.
+2. **Price the child.** Spend the selected unconfirmed output back to a wallet-controlled P2MR address. For a parent and child with no other unconfirmed ancestors, divide their combined fees by their combined virtual size to get the package fee rate. Check the signed sizes, fee budget, dust threshold and local relay limits before broadcasting.
+3. **Submit and check.** If the node already has the parent, submit the child. If the parent falls below the node's fee floor, submit both in parent-first order to a node that supports package admission. Check acceptance of both transactions. Local acceptance does not guarantee peer relay or mining.
+
+For example, a 1,000 vB sweep paying 0.01 DOGE and a 500 vB child paying 0.02 DOGE together pay 0.03 DOGE for 1,500 vB, or 0.02 DOGE per 1,000 vB. The sweep still pays 0.01 DOGE.
 
 ### Security assumptions and deployment review
 
