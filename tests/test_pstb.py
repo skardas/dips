@@ -136,10 +136,12 @@ def refund_digest(a, body, root, fee, height, network=G):
     return tag("DogePQ/PSTB/v2/Refund", network + double(raw) + a.spent())
 
 
-def fixture(refund=b""):
+def fixture(refund=b"", *, birth=None):
     # Public test keys only. Never use these for funds.
     keys = [ec.derive_private_key(i, ec.SECP256K1()) for i in (1, 2)]
     rows = [legacy(key, i) for i, key in enumerate(keys, 1)]
+    if birth is not None:
+        rows[-1] = replace(rows[-1], height=birth)
     m = refund_plan(manifest(rows), refund)
     outputs = [coin(100 * B + 90_000_000, b"\x52\x20" + sha(b"example recipient")),
                coin(0, b"\x6a\x20" + m)]
@@ -160,7 +162,7 @@ def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G, ref
     require(rows and len(outputs) >= 2 and len({i.outpoint for i in (*rows, anchor)}) == len(rows)+1)
     require(activation <= anchor.height and height >= anchor.height + N)
     require(anchor.sequence == N and anchor.amount > 0 and not anchor.sig and not anchor.key)
-    require(all(i.height < anchor.height and i.sequence == 0xffffffff for i in rows))
+    require(all(0 < i.height < anchor.height and i.sequence == 0xffffffff for i in rows))
     m = refund_plan(manifest(rows, anchor.amount, network), refund)
     require(outputs[-1] == coin(0, b"\x6a\x20" + m))
     for i in rows:
@@ -222,6 +224,15 @@ class Vectors(unittest.TestCase):
         check_plan(self.rows, self.outputs, moved, 1541)
         with self.assertRaises(ValueError):
             check_plan(self.rows, self.outputs, self.a, activation=101)
+
+    def test_legacy_creation_height(self):
+        # Sign the chosen heights so a mismatched manifest cannot hide a missing check.
+        for birth in (0, 100, 101):
+            rows, outputs, anchor = fixture(birth=birth)
+            with self.subTest(birth=birth), self.assertRaises(ValueError):
+                check_plan(rows, outputs, anchor)
+        for birth in (1, 99):
+            check_plan(*fixture(birth=birth))
 
     def test_anchor_constraints(self):
         for seq in [0, N-1, N+1, N | (1 << 22), N | (1 << 31)]:

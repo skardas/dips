@@ -106,7 +106,7 @@ The publisher needs only this script and B. A dedicated payment, an unrelated tr
 
 ### 3. Check age and authorize release
 
-Append the commitment outpoint as the last input. Its coin must be unspent in the candidate branch. Require every legacy birth height strictly below h. Apply a **fixed CSV condition** to this input only. Its sequence must equal N, with disable and time flags clear. Require block-based BIP 68 sequence locks to pass, equivalently `candidate_height >= h + N` for this input. Enforce ordinary coinbase maturity as well. At h + N − 1 reject, at h + N the delay passes. Evaluate eligibility for the next block in the mempool.
+Append the commitment outpoint as the last input. Its coin must be unspent in the candidate branch. Require `0 < birth(i) < h` for every legacy input. Reject unknown heights. Apply a **fixed CSV condition** to this input only. Its sequence must equal N, with disable and time flags clear. Require block-based BIP 68 sequence locks to pass, equivalently `candidate_height >= h + N` for this input. Enforce ordinary coinbase maturity as well. At h + N − 1 reject, at h + N the delay passes. Evaluate eligibility for the next block in the mempool.
 
 This is a restricted leaf rule with [BIP 112](https://bips.dev/112/) semantics and an exact sequence requirement. The P2MR leaf interpreter must enforce it. Placing an opcode byte in an opaque body or relying on a wallet's choice of sequence does not enforce a delay. No general-purpose script interpreter is assumed.
 
@@ -149,9 +149,11 @@ D_f = T("DogePQ/PSTB/v2/Refund", G || Y_f || coin(0))
 
 5. Apply normal UTXO consumption, undo and branch checks. Re-evaluate age and unspent status for the next block after a reorganization. A refund and a sweep spending the same commitment conflict even if included in the same candidate block.
 
-**The refund deadline does not expire the sweep.** From that height onward, either transaction can confirm first. The other loses that funding input. A pending refund gives no guarantee of cancellation. A sponsor holding the refund key can end the migration opportunity for that outpoint after the delay. A separate publication of the same plan has its own outpoint, age and signatures.
+**Refund eligibility leaves the sweep open.** From that height onward, either transaction can confirm first. The other loses that funding input. A pending refund gives no guarantee of cancellation. A sponsor holding the refund key can end the migration opportunity for that outpoint after the delay. A separate publication of the same plan has its own outpoint, age and signatures.
 
 For example, refunding a 0.10 DOGE commitment with a 0.02 DOGE fee returns 0.08 DOGE. The original publication fee is separate. Estimate the actual signed size against both relay and mining fee rates before funding. A 0.01 DOGE commitment may leave no standard refund after fees. A refund requires a signed transaction. Nothing is returned or removed automatically. A lost key, inadequate funding for dust and fees or unavailable signing data can still leave an unspent coin indefinitely.
+
+A stateless refund has 94 stripped bytes and 5,905 serialized witness bytes, plus the two-byte marker and flag. This gives **6,283 WU or 1,571 vB**. With a 1,000,000 koinu per 1,000 vB template floor and a 1,000,000 koinu return, the wallet needs at least **2,571,000 koinu (0.02571 DOGE)** for this example. This estimate assumes a lower relay floor and no dust surcharge. Rates and actual signature sizes can change. An external signer should compare the fee to the signed size before broadcast.
 
 ### Verification budget
 
@@ -163,6 +165,8 @@ cost    = Q + n * ceil(L_bound / 512)
 ```
 
 For a refund the total cost is Q alone. For a sweep use the formula above. Charge Q once to the commitment input and the remaining work at transaction level. Do not charge d6 a second time as a d2 spend. Check framing, bounded sizes and costs before starting or queuing signature checks. Use checked 64-bit arithmetic. Reject overflow or totals above 16,000 per input, 40,000 per transaction or 400,000 per block shared with native P2MR. These are proposed accounting units, not CPU measurements. Benchmark manifest reconstruction, serialization, UTXO reads, hashing and verification before deployment.
+
+With one P2MR destination and the manifest, O = 87. At 695 legacy inputs plus the commitment, the stateless cost is 39,670 units. At 696 it jumps to 40,422. [Relay weight can bind earlier](README.md#batch-limits). The refund option adds 32 witness bytes to a sweep and leaves its verification cost unchanged.
 
 ## Wallet operation and limits
 

@@ -62,7 +62,7 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 | At and after a separately approved PMKB activation | Same four policies | Subject to [PMKB](DIP-PMKB.md) | Mandatory for covered spends |
 | Alternatively, after PSTB activation | Same four policies plus a restricted d6 commitment | Subject to [PSTB v2](DIP-PSTB.md) | Empty legacy witnesses required |
 
-PSTB uses the existing native reserved-leaf path on the final input. A P2MR-only validator checks the reserved leaf's commitment and the ordinary legacy scripts in this mixed transaction. Only the later PSTB rules enforce the age, template and release signature.
+PSTB uses the existing native reserved-leaf path on the final input of a sweep or the sole input of a refund. A P2MR-only validator checks the reserved leaf's commitment and any ordinary legacy scripts. The later PSTB rules enforce the fixed delays, payment or refund destination and corresponding authorization.
 
 ### Witness container
 
@@ -210,7 +210,7 @@ For each active leaf, add the cost of every required signature. Read the SHRINCS
 
 Use checked 64-bit sums. Reject overflow and totals above a limit. Equality passes. Charge the same amount on cache hits. Apply input and transaction limits to mempool entries and all limits to block templates and blocks.
 
-From `H_P`, count native P2MR spends. After a separate migration activation, include the selected sweep cost in the **same block budget**. Count a PSTB d6 input once under its own rules.
+From `H_P`, count native P2MR spends. After a separate migration activation, include sweeps and any PSTB refunds in the **same block budget**. Count a PSTB d6 input once under its own rules.
 
 ### Block-wide budget precheck
 

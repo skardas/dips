@@ -28,6 +28,23 @@ Dogecoin Standards Documents
 
 **Shared limits.** Both drafts retire new exact P2PKH outputs, including change and Dogecoin coinbase payouts. Existing coins have no migration deadline. Proposed delays are 1,440 blocks on mainnet, 144 on testnet and 10 on regtest. Neither design gives consensus priority to the first record. Earlier key disclosure, censorship, competing valid plans and deep reorganizations remain risks. Both require deployment review and independent testing.
 
+### Batch limits
+
+The table counts **legacy inputs** for a sweep to one native P2MR destination. PSTB also spends one commitment and adds the manifest. The wallet should size a batch for stateless recovery and check the actual signed transaction against relay and mining policy.
+
+| Legacy inputs | PMKB stateless units | PSTB stateless units | Refundable PSTB sweep weight (WU) |
+|---:|---:|---:|---:|
+| 560 | 40,000 | 26,510 | 338,543 |
+| 561 | 40,070 | 26,556 | 339,136 |
+| 663 | 52,514 | 36,552 | 399,622 |
+| 664 | 52,592 | 36,606 | 400,215 |
+| 695 | 56,400 | 39,670 | 418,598 |
+| 696 | 56,480 | 40,422 | 419,191 |
+
+At 40,000 units, the stateless limits are **560 PMKB** and **695 PSTB**. The stateful limits are 567 and 698. The weight column assumes exactly 148 bytes per legacy input and a 5,777-byte signature. Under DogeGo's default standardness check (weight strictly below 400,000 WU), only 663 PSTB inputs fit this example. Signature lengths, key encodings and additional outputs change that result. The 695-input regtest allows nonstandard transactions and larger package limits to isolate the verification budget. Fees must also cover the miner's template floor for standalone inclusion.
+
+Reproduce the arithmetic with [the size and budget tests](tests/test_migration_costs.py). See the [implementation review](MIGRATION-REVIEW.md) for the corrections, tested revisions and remaining limits.
+
 ## Upstream document conventions
 
 This repository contains three types of files:

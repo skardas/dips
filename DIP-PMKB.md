@@ -128,7 +128,7 @@ Use ASCII tags, little-endian integers, canonical CompactSize and raw hash bytes
 Consensus accepts valid secp256k1 points in compressed (33 bytes, `02/03`), uncompressed (65 bytes, `04`) and hybrid (65 bytes, `06/07`) encodings. A hybrid prefix must match Y parity, `06` for even and `07` for odd. Relay policy may be stricter. Keep the original bytes for each P2PKH check and for the commitment. Only the MuSig2 signer list uses compressed points throughout.
 
 1. Read the public key bytes from every scriptSig. Sort in unsigned byte order and remove exact duplicates. This gives `K`. Keep the transaction inputs in their original order.
-2. Compute `M` using the full list. The first coin must be the one named by `A`. Read its creation height `birth` from the unspent coin. Require `0 ≤ birth < h`.
+2. Compute `M` using the full list. The first coin must be the one named by `A`. Read its creation height `birth` from the unspent coin. Require `0 < birth < h`. Reject missing or unknown heights, including zero.
 3. For the signer list, parse each key under legacy secp256k1 rules. Compress each point to 33 bytes, sort again and remove duplicates. Apply untweaked [BIP 327 KeyAgg](https://bips.dev/327/) even for one key. Reject invalid keys or aggregation failure.
 4. Verify the 64-byte `S` over the raw 32 bytes of `M` with the aggregate x-only key using [BIP 340](https://bips.dev/340/). Every signer should check the network, root, keys, first coin and height. Always use fresh MuSig2 nonces, including after a failed session.
 
