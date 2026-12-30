@@ -8,13 +8,13 @@
 | Type | Standards Track |
 | Status | Draft for discussion |
 | Deployment | First Dogecoin SegWit activation, together with P2MR |
-| Related proposal | [P2PKH Migration Key Binding](DIP-PMKB.md), independently activated later |
+| Alternative later proposals | [PMKB](DIP-PMKB.md) or [PSTB v2](DIP-PSTB.md), subject to separate approval |
 
 ## What changes?
 
 Dogecoin would activate SegWit and Pay-to-Merkle-Root (P2MR) together. SegWit carries signatures in a separate part of a transaction called the **witness**. P2MR lets the receiver choose which signatures will be needed to spend the coins.
 
-Existing P2PKH addresses keep working. [PMKB](DIP-PMKB.md) would change those rules only if activated separately. P2MR can work on its own.
+Existing P2PKH addresses keep working. Either [migration option](README.md#migration-options) would change those rules only if activated separately. P2MR can work on its own.
 
 **Draft status.** The original prototype and the patched test builds differ. The [release checklist](#before-activation) lists the remaining work. Do not send funds before activation.
 
@@ -41,7 +41,7 @@ flowchart TD
 | Policy | Required on every spend | Wallet consequence |
 |---|---|---|
 | A | ECDSA on P-521 | Small classical signature. No post-quantum protection. |
-| B | SHRINCS | One hash-based signing key. This is the root format used by PMKB. |
+| B | SHRINCS | One hash-based signing key. This is the root format used by both migration drafts. |
 | C | Falcon-padded-1024 | One lattice-based signing key. |
 | D | SHRINCS **and** Falcon-padded-1024 | Generate independent keys. Losing either key without a usable backup locks the funds. |
 
@@ -58,8 +58,11 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 | Candidate block | Native P2MR | Ordinary P2PKH spending | Reserved P2PKH witness |
 |---|---|---|---|
 | Before `H_P` | No P2MR protection | Existing rules | Unavailable |
-| From `H_P` until any later PMKB activation | Four policies enforced | Still valid | Optional and opaque |
+| From `H_P` until any later migration activation | Four policies enforced | Still valid | Optional and opaque |
 | At and after a separately approved PMKB activation | Same four policies | Subject to [PMKB](DIP-PMKB.md) | Mandatory for covered spends |
+| Alternatively, after PSTB activation | Same four policies plus a restricted d6 commitment | Subject to [PSTB v2](DIP-PSTB.md) | Empty legacy witnesses required |
+
+PSTB uses the existing native reserved-leaf path on the final input. A P2MR-only validator checks the reserved leaf's commitment and the ordinary legacy scripts in this mixed transaction. Only the later PSTB rules enforce the age, template and release signature.
 
 ### Witness container
 
@@ -207,14 +210,14 @@ For each active leaf, add the cost of every required signature. Read the SHRINCS
 
 Use checked 64-bit sums. Reject overflow and totals above a limit. Equality passes. Charge the same amount on cache hits. Apply input and transaction limits to mempool entries and all limits to block templates and blocks.
 
-From `H_P`, count native P2MR spends. If [PMKB](DIP-PMKB.md#verification-budget) activates later, its sweep costs share the **same block budget**. Native P2MR spends pay no PMKB charge.
+From `H_P`, count native P2MR spends. After a separate migration activation, include the selected sweep cost in the **same block budget**. Count a PSTB d6 input once under its own rules.
 
 ### Block-wide budget precheck
 
 Check the whole block before starting or queuing any signature checks, including legacy checks.
 
 1. Start at zero. Skip the coinbase input. Resolve previous outputs in transaction order using the parent UTXO view and temporary changes. Apply coinbase maturity. Reject missing inputs, forward references and double spends. Identify each policy from the spent output.
-2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After PMKB activates, include the [PMKB sweep cost](DIP-PMKB.md#block-wide-budget-precheck).
+2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After migration activation, include the applicable [PMKB](DIP-PMKB.md#block-wide-budget-precheck) or [PSTB](DIP-PSTB.md#verification-budget) cost.
 3. Check input and transaction limits. Add each transaction once. Reject totals above 400,000. On success, use the same parent and block for full validation. Discard temporary accounting on every exit.
 
 ### P2PKH witness reservation
@@ -242,7 +245,7 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 - Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
 - Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
 - Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
-- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Before PMKB activation, show that a P2MR-only release accepts otherwise valid PMKB blocks.
+- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Test each migration separately. Show that a P2MR-only release accepts all otherwise valid blocks under the candidate migration rules.
 
 ## Calibration
 
