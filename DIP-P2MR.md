@@ -31,6 +31,14 @@ Let `H_P` be the first block enforcing this DIP. Determine deployment state from
 
 The optional [PSTB migration](DIP-PSTB.md) would assign a reserved leaf to sweeps and refunds. A P2MR-only node checks the leaf commitment and any legacy scripts. PSTB first protects commitments and allows eligible refunds. A second height makes migration mandatory for P2PKH spends.
 
+#### Legacy script and sequence rules
+
+From `H_P`, apply [BIP 147](https://bips.dev/147/) NULLDUMMY in block validation, including legacy scripts. Both CHECKMULTISIG variants require the extra stack item to be the empty byte array. This applies even if a transaction has no witness. Before `H_P`, preserve existing consensus rules.
+
+Require [BIP 68](https://bips.dev/68/) relative locks from `H_P` at the latest. On public networks require an existing active BIP 68 deployment. In the opt-in regtest profile, enforce BIP 68 from `H_P` even when the ordinary CSV deployment has not activated. Keep any earlier activation. This profile does not move BIP 112 or BIP 113. Use fresh regtest data when changing profiles.
+
+Evaluate version 2 and later transactions against the candidate parent. Use each coin's confirmation height on that branch and the corresponding median times for time-based locks. Same-block parents have age zero. Mempools and block templates use the next block. Recheck on rollback. A later migration inherits both rules.
+
 ### Witness container
 
 Adopt the transaction serialization and stripped peer view of [BIP 144](https://bips.dev/144/) and the transaction identifiers, witness Merkle tree, coinbase commitment and weight accounting of [BIP 141](https://bips.dev/141/), with the Dogecoin-specific rules below.
@@ -201,6 +209,8 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 Use the same activation condition for witness validation and the Dogecoin coinbase commitment. Legacy peers must be able to validate stripped blocks. Check how each supported release advertises witness support and validates blocks. The [legacy regtest parameters](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) can differ from mainnet.
 
 Before activation, agree on the signature suite numbers, encoding, costs and activation method. Publish test vectors for independent implementations. Verify block limits, compatibility with older nodes, AuxPoW and chain reorganizations. Check each migration separately against a P2MR-only node.
+
+Regression tests should submit identical AuxPoW block bytes to both implementations on the same parent. Compare the accept or reject result and tip hash before and at `H_P`. Include both dummy encodings, a relative time lock, a one-block-early spend and an exact-age spend.
 
 ## References
 

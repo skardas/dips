@@ -173,6 +173,9 @@ def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G, ref
     require(outputs[-1] == coin(0, b"\x6a\x20" + m))
     for i in rows:
         require(i.sig[-1:] == b"\x81")
+        # Strict DER is a sweep rule even before ordinary BIP 66 activation.
+        r, s = utils.decode_dss_signature(i.sig[:-1])
+        require(utils.encode_dss_signature(r, s) == i.sig[:-1])
         pk = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), i.key)
         require(i.script == b"\x76\xa9\x14" + hashlib.new("ripemd160", sha(i.key)).digest() + b"\x88\xac")
         pk.verify(i.sig[:-1], sighash(i, outputs, lock), SIGN)
@@ -280,6 +283,12 @@ class Vectors(unittest.TestCase):
                         [b"\x01"+payment[1:], auth], [payment[:-1]+b"x", auth]]:
             with self.assertRaises((ValueError, InvalidSignature)):
                 check_plan(self.rows, outputs, self.a)
+
+    def test_strict_der_before_record_check(self):
+        first, second = self.rows
+        for sig in (first.sig[:-1] + b"\x00\x81", first.sig[:1] + b"\x00" + first.sig[2:]):
+            with self.assertRaises(ValueError):
+                check_plan([replace(first, sig=sig), second], self.outputs, self.a)
 
     def test_late_bound_outpoint(self):
         other = replace(self.a, outpoint=sha(b"other funding") + u32(1))

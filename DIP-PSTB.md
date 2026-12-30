@@ -37,6 +37,8 @@ Both heights must be fixed before signing begins. Choose a window longer than N 
 
 **Before H_C.** P2MR treats d6 as a reserved leaf. Do not fund it. Outputs confirmed before H_C never qualify as PSTB commitments. Determine deployment state from the candidate parent. Require active P2MR and [BIP 68](https://bips.dev/68/) rules. This deployment assigns d6 with control byte d7. It is incompatible with simultaneous PMKB enforcement.
 
+Both phases inherit [P2MR's legacy script and sequence rules](DIP-P2MR.md#legacy-script-and-sequence-rules), including NULLDUMMY. BIP 68 must already apply to all eligible transactions by H_C. Checking only the age of a d6 output is insufficient. A regtest deployment uses the P2MR activation boundary for BIP 68, including when ordinary CSV signaling has not completed.
+
 **Phase 1, H_C through H_S − 1.** Activate both d6 formats together. A d6 spend must be a valid [delayed refund](#5-optional-delayed-refund). Reject sweeps even if the commitment has aged N blocks. Apply the shared verification budget to refunds. Ordinary P2PKH inputs, payments, change and mining rewards remain valid. No general opcode changes.
 
 **Phase 2, from H_S.** Apply all of the following rules.
@@ -61,6 +63,8 @@ Use canonical CompactSize `CS`, `V(x) = CS(len(x)) || x`, and the [P2MR tagged h
 | Commitment witness | Exactly four items `[P, signature, body, d7]`. No annex or siblings. Apply first-DIP framing and item limits. |
 
 ### Legacy signature protection
+
+For every sweep, independently enforce the [BIP 66](https://bips.dev/66/) strict DER encoding rules on each legacy signature, including the length checks with its trailing hash-type byte. Require that byte to be exactly `0x81`. Apply this rule even below the network's usual BIP 66 height and to both locktime forms. Keep ordinary ECDSA verification. This does not change signature policy for unrelated legacy transactions.
 
 Use `nLockTime = H_S − 1` and `nSequence = 0xfffffffe` on **every** legacy input. Each signer must verify these values against the agreed network schedule before signing. The legacy 0x81 signature covers the transaction locktime and its own sequence. The sequence keeps the absolute lock active even before the funding input exists. It disables relative locks on that legacy input. The funding input has its own separate relative lock.
 
@@ -182,6 +186,8 @@ A recipient can spend an unconfirmed sweep output and pay a higher fee in that c
 ## Before activation
 
 Check both spending paths against independent implementations and P2MR-only nodes. Test the block before and the block at each activation height. Review fees, rollback across both boundaries, and the signed height lock. Test reorganization handling, maturity, competing spends and resource limits. [Executable vectors](tests/test_pstb.py) cover the payment and refund encodings.
+
+Compare identical AuxPoW candidates on the same parent across implementations. Include a valid sweep below the usual regtest BIP 66 height, a malformed DER signature with the correct hash type, and a wrong hash type. Confirm that rejected blocks leave both tips unchanged. Check DER framing separately from the record and release signatures.
 
 ## References
 
