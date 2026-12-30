@@ -122,22 +122,36 @@ def sign_legacy(key, digest):
     return utils.encode_dss_signature(r, min(s, order - s)) + bytes([ACP])
 
 
-def fixture():
+def refund_plan(m, root):
+    return tag("DogePQ/PSTB/v2/RefundPlan", m + root) if root else m
+
+
+def refund_digest(a, body, root, fee, height, network=G):
+    if (len(body) != 72 or body[:8] != b"PSTB" + u32(N) or body[40:] != root
+            or a.script != bytes.fromhex("5220") + leaf(0xd6, body)
+            or a.sequence != 30 * N or a.height < 50 or height < a.height + 30 * N
+            or not 0 <= fee < a.amount):
+        raise ValueError("invalid refund")
+    raw = tx([a.wire(b"")], [coin(a.amount - fee, bytes.fromhex("5220") + root)])
+    return tag("DogePQ/PSTB/v2/Refund", network + double(raw) + a.spent())
+
+
+def fixture(refund=b""):
     # Public test keys only. Never use these for funds.
     keys = [ec.derive_private_key(i, ec.SECP256K1()) for i in (1, 2)]
     rows = [legacy(key, i) for i, key in enumerate(keys, 1)]
-    m = manifest(rows)
+    m = refund_plan(manifest(rows), refund)
     outputs = [coin(100 * B + 90_000_000, b"\x52\x20" + sha(b"example recipient")),
                coin(0, b"\x6a\x20" + m)]
     rows = [replace(i, sig=sign_legacy(k, sighash(i, outputs)))
             for k, i in zip(keys, rows)]
-    body = commitment(m, stripped(rows, outputs))
+    body = commitment(m, stripped(rows, outputs)) + refund
     anchor = Input(sha(b"test funding transaction") + u32(0), B, 100,
                    b"\x52\x20" + leaf(0xd6, body), sequence=N)
     return rows, outputs, anchor
 
 
-def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G):
+def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G, refund=b""):
     """Check the fixture shape, legacy signatures and commitments up to the release digest."""
     def require(condition):
         if not condition:
@@ -147,14 +161,14 @@ def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G):
     require(activation <= anchor.height and height >= anchor.height + N)
     require(anchor.sequence == N and anchor.amount > 0 and not anchor.sig and not anchor.key)
     require(all(i.height < anchor.height and i.sequence == 0xffffffff for i in rows))
-    m = manifest(rows, anchor.amount, network)
+    m = refund_plan(manifest(rows, anchor.amount, network), refund)
     require(outputs[-1] == coin(0, b"\x6a\x20" + m))
     for i in rows:
         require(i.sig[-1:] == b"\x81")
         pk = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), i.key)
         require(i.script == b"\x76\xa9\x14" + hashlib.new("ripemd160", sha(i.key)).digest() + b"\x88\xac")
         pk.verify(i.sig[:-1], sighash(i, outputs), SIGN)
-    body = commitment(m, stripped(rows, outputs))
+    body = commitment(m, stripped(rows, outputs)) + refund
     require(anchor.script == b"\x52\x20" + leaf(0xd6, body))
     return release(rows, outputs, anchor, network)
 
@@ -162,6 +176,27 @@ def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G):
 class Vectors(unittest.TestCase):
     def setUp(self):
         self.rows, self.outputs, self.a = fixture()
+
+    def test_refund_branch(self):
+        f = leaf(0xd2, bytes.fromhex("0001040101") + tag("DogePQ/SegWitKey/v1", bytes([4]) + v(P)))
+        rows, outputs, a = fixture(f)
+        m = refund_plan(manifest(rows), f)
+        body = commitment(m, stripped(rows, outputs)) + f
+        first = a.height + 30 * N
+        check_plan(rows, outputs, a, height=first+1, refund=f)
+        with self.assertRaises(ValueError):
+            check_plan(rows, outputs, a, refund=sha(b"wrong key"))
+        a = replace(a, sequence=30*N)
+        def digest(anchor=a, data=body, root=f, fee=1_000_000, height=first):
+            return refund_digest(anchor, data, root, fee, height)
+        self.assertEqual(digest().hex(), "3e80ccdf885e2f9b74a80ce3a0da512209fe88b187dc12d3c6b372a89ab4e561")
+        self.assertNotEqual(digest(), digest(fee=1_000_001))
+        self.assertNotEqual(digest(), digest(anchor=replace(a, outpoint=bytes(36))))
+        for kwargs in [dict(height=first-1), dict(anchor=replace(a, height=101)),
+                       dict(anchor=replace(a, sequence=N)), dict(fee=B),
+                       dict(root=bytes(32)), dict(data=body[:40])]:
+            with self.assertRaises(ValueError):
+                digest(**kwargs)
 
     def test_pinned_wire_hashes(self):
         m = manifest(self.rows)
@@ -230,6 +265,19 @@ class Vectors(unittest.TestCase):
             self.assertIsInstance(sig, bytes)
             self.assertTrue(shrincs_verify(digest, sig, CONTEXT, pk))
             self.assertFalse(shrincs_verify(release(self.rows, self.outputs, other), sig, CONTEXT, pk))
+
+    @unittest.skipUnless(os.environ.get("PSTB_SHRINCS"), "requires SHRINCS reference")
+    def test_refund_signature_domains(self):
+        from test_framework.shrincs_reference import shrincs_keygen, shrincs_sign, shrincs_verify
+        sk, pk = shrincs_keygen(hashlib.sha384(b"PSTB v2 reference test only").digest(), bytes([1, 3]))
+        f = leaf(0xd2, bytes.fromhex("0001040101") + tag("DogePQ/SegWitKey/v1", bytes([4]) + v(pk)))
+        rows, outputs, anchor = fixture(f)
+        body = commitment(refund_plan(manifest(rows), f), stripped(rows, outputs)) + f
+        d = refund_digest(replace(anchor, sequence=30*N), body, f, 1_000_000, 43300)
+        for mode in [1, None]:
+            sig = shrincs_sign(d, CONTEXT, sk, mode, bytes(16) if mode is None else None)
+            self.assertTrue(shrincs_verify(d, sig, CONTEXT, pk))
+            self.assertFalse(shrincs_verify(release(rows, outputs, anchor), sig, CONTEXT, pk))
 
 
 if __name__ == "__main__":
