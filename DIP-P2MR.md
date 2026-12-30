@@ -29,7 +29,7 @@ To change the policy, spend the coins to a new address. For example, a policy D 
 
 Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four initial policies, the [leaf version rules](#future-leaf-versions) and the P2PKH witness reservation together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
 
-The optional [PSTB migration](DIP-PSTB.md) would assign a reserved leaf to sweeps and refunds. A P2MR-only node checks the leaf commitment and any legacy scripts. PSTB adds the delay and payment authorization checks.
+The optional [PSTB migration](DIP-PSTB.md) would assign a reserved leaf to sweeps and refunds. A P2MR-only node checks the leaf commitment and any legacy scripts. PSTB first protects commitments and allows eligible refunds. A second height makes migration mandatory for P2PKH spends.
 
 ### Witness container
 

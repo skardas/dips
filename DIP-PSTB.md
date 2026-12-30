@@ -12,29 +12,38 @@ PSTB lets owners move pay-to-public-key-hash (P2PKH) coins by signing a payment 
 
 Nodes check the commitment in the set of unspent transaction outputs (UTXOs). Its creation height proves its age. The wallet needs no historical transaction or Merkle proof. Each unused commitment stays in the UTXO set until a sweep or an [optional refund](#5-optional-delayed-refund) spends it.
 
-**After activation, the network rejects new P2PKH outputs.** Owners have no deadline to move existing coins. They must wait at least one delay period after activation before the first sweep can confirm.
+**Owners can prepare while ordinary P2PKH payments still work.** At the mandatory migration height, the network stops accepting new P2PKH outputs. Owners with mature commitments can spend in that very block. Other owners still wait for their own commitments. Existing coins have no migration deadline.
 
 ## Example
 
 Alice has 100 DOGE in old coins. A sponsor funds a 1 DOGE commitment. The sweep pays Bob 100.90 DOGE and leaves 0.10 DOGE as the miner fee. The sponsor pays the funding transaction fee separately.
 
-If the commitment confirms in block 100 after activation, the proposed mainnet delay allows the sweep from block 1,540. If Alice instead abandons the plan, only the designated refund key can recover the unspent commitment, starting at block 43,300. Both paths remain open from then on.
+Suppose preparation starts at block 1,000,000 and migration becomes mandatory at 1,020,160. This gives owners about two weeks at the target block rate. Alice funds her commitment at 1,010,000. It completes the 1,440-block wait at 1,011,440 and can be spent in block 1,020,160. A commitment funded at 1,020,000 must wait until 1,021,440. These are examples, not scheduled heights.
 
 ## Consensus rules
 
 ### Deployment and scope
 
-Let `H_S` be the first enforced block, strictly later than P2MR activation. Determine activation on the candidate parent's branch. Require active [BIP 68](https://bips.dev/68/) sequence locks and the first DIP's reserved-leaf semantics. Allocate **leaf version d6** provisionally for PSTB alone, with control byte **d7**. Deployment must not conflict with another assignment or with PMKB enforcement. No existing d2 policy or global opcode changes.
+Set two heights in one deployment. Let `H_P` be the P2MR activation height, `H_C` the first protected commitment block and `H_S` the first mandatory migration block. Let `h` be the commitment's confirmation height on the candidate branch. The proposed delay `N` is 1,440 blocks on mainnet, 144 on testnet and 10 on regtest.
 
-Activate both d6 formats together. Nodes enforcing an earlier sweep-only version of d6 would reject refundable commitments. They need a separate upgrade plan.
+```text
+H_P < H_C < H_S
+H_S - H_C >= N
+H_S - 1 < 500,000,000
+first sweep block = max(H_S, h + N)
+```
 
-Let `h` be the commitment's confirmation height. The proposed delay `N` is **1,440 blocks on mainnet, 144 on testnet and 10 on regtest**.
+Both heights must be fixed before signing begins. Choose a window longer than N to allow time to fund, confirm and recover from reorganizations. The formula assumes all other rules, including coinbase maturity, pass.
 
-From `H_S`, apply the following rules in addition to all existing checks.
+**Before H_C.** P2MR treats d6 as a reserved leaf. Do not fund it. Outputs confirmed before H_C never qualify as PSTB commitments. Determine deployment state from the candidate parent. Require active P2MR and [BIP 68](https://bips.dev/68/) rules. This deployment assigns d6 with control byte d7. It is incompatible with simultaneous PMKB enforcement.
+
+**Phase 1, H_C through H_S − 1.** Activate both d6 formats together. A d6 spend must be a valid [delayed refund](#5-optional-delayed-refund). Reject sweeps even if the commitment has aged N blocks. Apply the shared verification budget to refunds. Ordinary P2PKH inputs, payments, change and mining rewards remain valid. No general opcode changes.
+
+**Phase 2, from H_S.** Apply all of the following rules.
 
 1. Reject new exact P2PKH outputs (`76 a9 14 <20 bytes> 88 ac`), including change, zero-value outputs and Dogecoin coinbase payouts. This does not apply to the AuxPoW parent coinbase.
 2. For each non-coinbase transaction, inspect the actual spent outputs and revealed native P2MR leaves. **Any exact P2PKH input requires the full sweep below.** Every d6 spend must be either the final input of a valid sweep or the sole input of a valid delayed refund under section 5. Reject any other combination, including the PMKB reserved witness. Other transactions retain their existing rules.
-3. Require commitment creation height `h >= H_S`. No pre-activation commitment qualifies. Existing P2PKH coins have no deadline, but their first possible sweep is at least N blocks after activation. This temporary spending interruption requires explicit deployment review. Announce the change well in advance. Do not fund reserved leaves or distribute signed templates before enforcement.
+3. For both paths require `h >= H_C`. For a sweep require `candidate_height >= max(H_S, h + N)`. Recheck the selected branch after a reorganization. Mempools and miners apply the rules for the next block.
 
 A first-DIP node already accepts the mixed transaction with empty legacy witnesses and a native reserved leaf satisfying the root check. PSTB tightens that leaf's semantics and P2PKH spends. It does not use or widen the [PMKB witness reservation](DIP-P2MR.md#p2pkh-witness-reservation). Earlier relay policy may still reject it. Compatibility must be tested with actual binaries.
 
@@ -44,12 +53,20 @@ Use canonical CompactSize `CS`, `V(x) = CS(len(x)) || x`, and the [P2MR tagged h
 
 | Field | Required value |
 |---|---|
-| Version, locktime | 2, 0 |
-| Inputs 0 through n−1 | n ≥ 1 distinct exact P2PKH prevouts in the signed order. Sequence 0xffffffff. Empty witness. |
+| Version, locktime | 2, H_S − 1 for a protected template. See the compatibility rule below. |
+| Inputs 0 through n−1 | n ≥ 1 distinct exact P2PKH prevouts in the signed order. Sequence 0xfffffffe on every protected input. Empty witness. |
 | Each legacy scriptSig | Exactly two minimal pushes, a valid DER ECDSA signature ending in 0x81 and the corresponding serialized public key. Preserve legacy-valid key encodings. |
 | Last input n | Exactly one native P2MR d6 commitment, empty scriptSig, sequence exactly N, witness below |
 | Outputs | At least one payment followed by exactly one authorization output, last, value zero and script `6a 20 <M>`. No other OP_RETURN outputs. Ordinary output checks and the P2PKH ban apply. |
 | Commitment witness | Exactly four items `[P, signature, body, d7]`. No annex or siblings. Apply first-DIP framing and item limits. |
+
+### Legacy signature protection
+
+Use `nLockTime = H_S − 1` and `nSequence = 0xfffffffe` on **every** legacy input. Each signer must verify these values against the agreed network schedule before signing. The legacy 0x81 signature covers the transaction locktime and its own sequence. The sequence keeps the absolute lock active even before the funding input exists. It disables relative locks on that legacy input. The funding input has its own separate relative lock.
+
+Ordinary transaction finality prevents inclusion before H_S. Starting at H_S, the full sweep rules apply to every P2PKH spend. The template alone cannot qualify. Keep all signed bytes private until release. A height lock cannot hide a disclosed public key or stop the owner from signing another transaction.
+
+**Compatibility.** Only commitments confirmed at or after H_S may also use the original v2 form with locktime zero and sequence `0xffffffff` on every legacy input. Reject mixed forms and all other locktimes. New wallets must use the protected form in both phases. Use a fresh deployment for this draft. Earlier v2 builds cannot validate the new form.
 
 ### 1. Sign the payment template offline
 
@@ -93,7 +110,7 @@ The publisher needs only this script and B. A dedicated payment, an unrelated tr
 
 Append the commitment as the last input. It must be unspent on the candidate branch. Require `0 < birth(i) < h` for every legacy input. Reject unknown heights.
 
-The d6 rule fixes the commitment input's sequence to exactly N. Both the disable flag and the time flag must be clear. Enforce [BIP 68](https://bips.dev/68/) block-based relative locks. The age check fails at `h + N − 1` and passes at `h + N`. Check coinbase maturity separately. Mempools evaluate the next block.
+The d6 rule fixes the commitment input's sequence to exactly N. Both the disable flag and the time flag must be clear. Enforce [BIP 68](https://bips.dev/68/) block-based relative locks. The age check fails at `h + N − 1` and passes at `h + N`. The sweep must also wait for H_S. Check coinbase maturity separately. Mempools evaluate the next block.
 
 The leaf enforces the delay directly. It uses the relative lock semantics of [BIP 112](https://bips.dev/112/) and requires an exact sequence. It does not run a general script interpreter.
 
@@ -118,13 +135,13 @@ Alice may designate herself or a sponsor **before signing**. The designated part
 
 | Network | First sweep | First refund for a 72-byte body |
 |---|---:|---:|
-| Mainnet | h + 1,440 | h + 43,200 (about 30 days) |
-| Testnet | h + 144 | h + 4,320 |
-| Regtest | h + 10 | h + 300 |
+| Mainnet | max(H_S, h + 1,440) | h + 43,200 (about 30 days) |
+| Testnet | max(H_S, h + 144) | h + 4,320 |
+| Regtest | max(H_S, h + 10) | h + 300 |
 
-Use the candidate branch's confirmation height h. Apply ordinary coinbase maturity in addition to both delays. A refund requires **all** of these checks.
+A refund can mature during preparation if the window is long enough. It does not depend on H_S. Apply ordinary coinbase maturity in addition to both delays. A refund requires **all** of these checks.
 
-1. Spend exactly one confirmed native P2MR output created at or after H_S. Require transaction version 2, locktime 0, empty scriptSig, sequence exactly **30 × N** and candidate height at least h + 30 × N. Enforce block-based relative locks. Reject any extra or disabled sequence bits. Neither the sender nor the publisher can shorten the delay.
+1. Spend exactly one confirmed native P2MR output created at or after H_C. Require transaction version 2, locktime 0, empty scriptSig, sequence exactly **30 × N** and candidate height at least h + 30 × N. Enforce block-based relative locks. Reject any extra or disabled sequence bits. Neither the sender nor the publisher can shorten the delay.
 2. Require exactly four witness elements `[P_f, signature, body, d7]` with no annex or siblings. Require the exact 72-byte body, tag, network N and d6 leaf hash matching the spent program. Parse C as opaque bytes. Derive F from the supplied 48-byte SHRINCS public key P_f using the policy B root function and require equality to the final 32 bytes of body.
 3. Require exactly one output with script `52 20 || F` and value strictly positive and at most the spent amount. The difference is the fee. A refund cannot redirect the money or add legacy inputs, change, data or additional funding inputs.
 4. Verify the ordinary P2MR SHRINCS profile over the following domain-separated digest. The input outpoint and return amount are covered by Y_f. The actual previous amount and script are covered by coin(0).
@@ -151,9 +168,10 @@ Charge Q only for a refund. For a sweep, charge Q to the commitment input and th
 
 ## Wallet operation and security
 
-- **Before funding**, verify the network, activation, inputs, outputs, amount B and fee. The address alone does not identify the recipient's spending rule. Check both verification costs and relay limits. Keep T0, the migration key and its signing state private. Back up the funding outpoint.
+- **Before signing**, verify that H_C has been enforced and that both heights are fixed on the intended network. Verify the legacy locktime and every sequence. Do not postpone H_S after collecting signatures. Old signatures retain their original locktime even if the network changes its schedule.
+- **Before funding**, verify the inputs, outputs, amount B and fee. The address alone does not identify the recipient's spending rule. Check both verification costs and relay limits. Keep T0, the migration key and its signing state private. Back up the funding outpoint.
 - **Before release**, check all inputs and the active chain again. Wait for every batch that shares a key. A commitment gives no exclusive right to the coins. Previous key exposure, censorship or a competing payment can remove the benefit of the delay.
-- **After a reorganization**, recheck maturity. A change in a legacy coin's creation height changes M. A different funding outpoint needs a new release signature. If activation rolls back, stop. Earlier nodes do not enforce the new signature or the input list committed by M.
+- **After a reorganization**, recheck maturity. A change in a legacy coin's creation height changes M. A different funding outpoint needs a new release signature. If the tip falls below H_S, stop releasing sweeps and recheck any pending transactions. Below H_C, d6 is reserved again. Stop funding and check every affected outpoint before resuming.
 - **To retry**, rebroadcast identical bytes. Follow the [P2MR signing rules](DIP-P2MR.md#wallet-safety). A new recipient or fee requires a new template, commitment and delay. A new plan cannot cancel a released payment.
 - **To recover unused funding**, cancel automatic submission and check the outpoint before signing a refund. The refund returns the commitment value minus fees. Nothing happens automatically. Without a refund path, a lost template or an unavailable input can leave the commitment locked indefinitely.
 
@@ -163,10 +181,10 @@ A recipient can spend an unconfirmed sweep output and pay a higher fee in that c
 
 ## Before activation
 
-Check both spending paths against independent implementations and P2MR-only nodes. Review the initial spending pause, fees, activation rollback and the signing contract. Test reorganization handling, maturity, competing spends and resource limits. [Executable vectors](tests/test_pstb.py) cover the payment and refund encodings.
+Check both spending paths against independent implementations and P2MR-only nodes. Test the block before and the block at each activation height. Review fees, rollback across both boundaries, and the signed height lock. Test reorganization handling, maturity, competing spends and resource limits. [Executable vectors](tests/test_pstb.py) cover the payment and refund encodings.
 
 ## References
 
 - [Dogecoin legacy signature serialization](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/script/interpreter.cpp)
-- [BIP 68](https://bips.dev/68/), [BIP 112](https://bips.dev/112/) and [BIP 141](https://bips.dev/141/)
+- [Transaction locktime](https://bips.dev/65/#motivation), [BIP 68](https://bips.dev/68/), [BIP 112](https://bips.dev/112/) and [BIP 141](https://bips.dev/141/)
 - [PMKB alternative](DIP-PMKB.md) and [common P2MR rules](DIP-P2MR.md)

@@ -14,10 +14,12 @@ A later soft fork could adopt **one** of two proposals for moving existing P2PKH
 | What goes on the chain? | A short OP_RETURN record. | A funded P2MR output that the sweep spends. |
 | How does a node check the delay? | It checks a proof that a previous block contains the record. | It reads the height of the unspent commitment output. |
 | Can the owner change the payment? | Yes. Sign a new sweep using the same eligible record. | A change requires a new commitment and another wait. |
-| When can owners start? | They may publish records before activation. | They must fund commitments after the rules take effect, so spending pauses for at least one delay period. |
+| When can owners start? | They may publish records before mandatory migration. | They can fund protected commitments during [phase 1](DIP-PSTB.md#deployment-and-scope) while ordinary P2PKH payments continue. |
+| Can owners spend in the first mandatory block? | Yes, with a mature record and valid proof. | Yes, if the commitment has already aged N blocks and all inputs are eligible. |
+| What protects the old signatures during preparation? | Owners sign a joint approval. They can wait to sign the payment. | Each legacy signature commits to the mandatory height through a transaction lock. The full sweep rules take over at that height. |
 | What if the owner stops? | Publication fees are spent. No deposit is required. | Only plans with a [refund key](DIP-PSTB.md#5-optional-delayed-refund) allow a separate return of the funding, minus fees. |
 
-Both drafts stop new P2PKH outputs at activation, including change and Dogecoin mining rewards. **There is no deadline to move existing coins.** The proposed wait is 1,440 blocks on mainnet, 144 on testnet and 10 on regtest.
+Both drafts stop new P2PKH outputs when migration becomes mandatory, including change and Dogecoin mining rewards. **There is no deadline to move existing coins.** The proposed wait (N) is 1,440 blocks on mainnet, 144 on testnet and 10 on regtest.
 
 A commitment cannot reserve a coin. Miners can include any valid competing payment. Read the [security and recovery notes](MIGRATION-REVIEW.md) before evaluating either proposal.
 

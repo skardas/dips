@@ -12,7 +12,7 @@ The delay cannot make a previously revealed public key private again. It also ca
 
 **PMKB.** The first coin must remain unspent. The sweep must still cover every committed public key encoding. Keep the exact joint approval and the migration key. A seed may produce a different approval. Keep the publication transaction and its inclusion proof, or arrange a way to obtain them. Check that the proof fits the witness with a stateless signature before relying on the record.
 
-**PSTB.** Every signed input must remain available. Keep the private signed template, migration key and funding details. A changed payment needs another commitment and delay. If any input becomes unavailable, a separate refund can recover the funding only if the owner chose that option before signing. A refund never moves the old coins.
+**PSTB.** During preparation, ordinary P2PKH payments still work. Each legacy signature must cover the agreed height lock. If mandatory enforcement is postponed past that height, the lock expires too early. Keep the signed template private and back it up with the migration key and funding details. Every signed input must remain available. A changed payment needs another commitment and delay. If any input becomes unavailable, a separate refund can recover the funding only if the owner chose that option before signing. A refund never moves the old coins.
 
 **Refund authority.** Verify the refund key and funding amount before paying. A sponsor who holds the refund key can reclaim the commitment after the refund delay. The sweep remains valid until the commitment is spent. Cancelling an automatic submission cannot recall a transaction that has already left the wallet.
 
@@ -25,4 +25,4 @@ The delay cannot make a previously revealed public key private again. It also ca
 
 ## Open decisions
 
-The community still needs to assess the initial pause in P2PKH spending under PSTB, access to publishers and historical proofs under PMKB, and the cost of unused commitments. Both proposals need independent implementation checks, wallet recovery exercises and a deployment plan for exchanges, miners and users.
+The community still needs to assess the length of the PSTB preparation window and how to coordinate both fixed heights, access to publishers and historical proofs under PMKB, and the cost of unused commitments. Both proposals need independent implementation checks, wallet recovery exercises and a deployment plan for exchanges, miners and users.

@@ -89,19 +89,19 @@ def manifest(rows, amount=B, network=G):
                network + root + pack("<qI", amount, N) + cs(len(rows)) + encoded)
 
 
-def tx(wires, outputs):
-    return u32(2) + cs(len(wires)) + b"".join(wires) + cs(len(outputs)) + b"".join(outputs) + u32(0)
+def tx(wires, outputs, lock=0):
+    return u32(2) + cs(len(wires)) + b"".join(wires) + cs(len(outputs)) + b"".join(outputs) + u32(lock)
 
 
-def sighash(i, outputs):
-    return double(tx([i.wire(i.script)], outputs) + u32(ACP))
+def sighash(i, outputs, lock=0):
+    return double(tx([i.wire(i.script)], outputs, lock) + u32(ACP))
 
 
-def stripped(rows, outputs, anchor=None):
+def stripped(rows, outputs, anchor=None, lock=0):
     wires = [i.wire(v(i.sig) + v(i.key)) for i in rows]
     if anchor is not None:
         wires.append(anchor.wire(b""))
-    return tx(wires, outputs)
+    return tx(wires, outputs, lock)
 
 
 def commitment(m, template):
@@ -109,8 +109,8 @@ def commitment(m, template):
     return b"PSTB" + u32(N) + c
 
 
-def release(rows, outputs, anchor, network=G):
-    y = double(stripped(rows, outputs, anchor))
+def release(rows, outputs, anchor, network=G, lock=0):
+    y = double(stripped(rows, outputs, anchor, lock))
     spent = b"".join(i.spent() for i in (*rows, anchor))
     return tag("DogePQ/PSTB/v2/Release", network + y + cs(len(rows)+1) + spent + anchor.script[2:])
 
@@ -136,43 +136,49 @@ def refund_digest(a, body, root, fee, height, network=G):
     return tag("DogePQ/PSTB/v2/Refund", network + double(raw) + a.spent())
 
 
-def fixture(refund=b"", *, birth=None):
+def fixture(refund=b"", *, birth=None, lock=0):
     # Public test keys only. Never use these for funds.
     keys = [ec.derive_private_key(i, ec.SECP256K1()) for i in (1, 2)]
     rows = [legacy(key, i) for i, key in enumerate(keys, 1)]
+    if lock:
+        rows = [replace(row, sequence=0xfffffffe) for row in rows]
     if birth is not None:
         rows[-1] = replace(rows[-1], height=birth)
     m = refund_plan(manifest(rows), refund)
     outputs = [coin(100 * B + 90_000_000, b"\x52\x20" + sha(b"example recipient")),
                coin(0, b"\x6a\x20" + m)]
-    rows = [replace(i, sig=sign_legacy(k, sighash(i, outputs)))
+    rows = [replace(i, sig=sign_legacy(k, sighash(i, outputs, lock)))
             for k, i in zip(keys, rows)]
-    body = commitment(m, stripped(rows, outputs)) + refund
+    body = commitment(m, stripped(rows, outputs, lock=lock)) + refund
     anchor = Input(sha(b"test funding transaction") + u32(0), B, 100,
                    b"\x52\x20" + leaf(0xd6, body), sequence=N)
     return rows, outputs, anchor
 
 
-def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G, refund=b""):
+def check_plan(rows, outputs, anchor, height=1540, activation=50, network=G, refund=b"",
+               *, mandatory=50, lock=0):
     """Check the fixture shape, legacy signatures and commitments up to the release digest."""
     def require(condition):
         if not condition:
             raise ValueError("invalid plan")
 
     require(rows and len(outputs) >= 2 and len({i.outpoint for i in (*rows, anchor)}) == len(rows)+1)
-    require(activation <= anchor.height and height >= anchor.height + N)
+    require(activation <= anchor.height and height >= max(mandatory, anchor.height + N))
+    require(0 < mandatory <= 500_000_000)
+    require(lock == mandatory - 1 if lock else anchor.height >= mandatory)
+    sequence = 0xfffffffe if lock else 0xffffffff
     require(anchor.sequence == N and anchor.amount > 0 and not anchor.sig and not anchor.key)
-    require(all(0 < i.height < anchor.height and i.sequence == 0xffffffff for i in rows))
+    require(all(0 < i.height < anchor.height and i.sequence == sequence for i in rows))
     m = refund_plan(manifest(rows, anchor.amount, network), refund)
     require(outputs[-1] == coin(0, b"\x6a\x20" + m))
     for i in rows:
         require(i.sig[-1:] == b"\x81")
         pk = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), i.key)
         require(i.script == b"\x76\xa9\x14" + hashlib.new("ripemd160", sha(i.key)).digest() + b"\x88\xac")
-        pk.verify(i.sig[:-1], sighash(i, outputs), SIGN)
-    body = commitment(m, stripped(rows, outputs)) + refund
+        pk.verify(i.sig[:-1], sighash(i, outputs, lock), SIGN)
+    body = commitment(m, stripped(rows, outputs, lock=lock)) + refund
     require(anchor.script == b"\x52\x20" + leaf(0xd6, body))
-    return release(rows, outputs, anchor, network)
+    return release(rows, outputs, anchor, network, lock)
 
 
 class Vectors(unittest.TestCase):
@@ -224,6 +230,23 @@ class Vectors(unittest.TestCase):
         check_plan(self.rows, self.outputs, moved, 1541)
         with self.assertRaises(ValueError):
             check_plan(self.rows, self.outputs, self.a, activation=101)
+
+    def test_preparation_window(self):
+        # Funding at 100 matures at 1540. The mandatory height is later.
+        rows, outputs, a = fixture(lock=1999)
+        opts = dict(mandatory=2000, lock=1999)
+        check_plan(rows, outputs, a, 2000, **opts)
+        with self.assertRaises(ValueError):
+            check_plan(rows, outputs, a, 1999, **opts)
+        with self.assertRaises(ValueError):
+            check_plan(*fixture(), height=2000, mandatory=2000)
+        with self.assertRaises(ValueError):
+            check_plan(*fixture(lock=1998), height=2000, mandatory=2000, lock=1998)
+        with self.assertRaises(ValueError):
+            check_plan([rows[0], replace(rows[1], sequence=0xffffffff)], outputs, a, 2000, **opts)
+        with self.assertRaises(ValueError):
+            check_plan(rows, outputs, replace(a, height=561), 2000, **opts)
+        check_plan(rows, outputs, replace(a, height=561), 2001, **opts)
 
     def test_legacy_creation_height(self):
         # Sign the chosen heights so a mismatched manifest cannot hide a missing check.
