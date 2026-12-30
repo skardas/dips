@@ -248,6 +248,28 @@ This example assumes the rival first obtains the old keys at broadcast. If Alice
 
 **Overlapping example.** Alice publishes records for `(A,B,C)` and `(D,E,C)`. The first sweep spends C. The second record can no longer open, even when all five coins use the same key. D and E remain unspent. Alice needs an independent valid record for them or a new signed payment and delay. Plan disjoint batches from the start.
 
+### 2-of-3 Quorum Anchors (proposed extension)
+
+**This would require a separate consensus change.** Under the current rules, spending any input elsewhere invalidates the signed payment, even if all inputs share one key.
+
+Suppose Alice has three coins, A, B and C. She wants to keep the original waiting period if any one coin is spent elsewhere. Her wallet prepares four choices before publishing one record.
+
+```mermaid
+flowchart TD
+    R["Block 100 · One record for ABC, AB, AC and BC"] --> S["Block 500 · A is spent elsewhere"]
+    S --> X["ABC, AB and AC can no longer be used"]
+    S --> Y["B and C are still unspent"]
+    Y --> Z["Block 1,540 · Sweep B and C"]
+```
+
+Alice prepares and backs up four complete ECDSA-signed base transactions before publication. Each fixes its own inputs, destination, amount and fee. The B+C payment spends only B and C, so it remains usable even if A has a different key.
+
+**One 36-byte payload.** The payload contains a four-byte tag and a 32-byte hash. The hash binds three distinct anchor outpoints and their creation heights to a Merkle root covering the authorization messages and exact signed transaction IDs for all four choices. A two-coin sweep carries the missing anchor hash and the Merkle path for its choice in the witness. Nodes must verify the same committed anchor set, check that the sweep spends at least two distinct members and bind the choice and proof to the SHRINCS payment signature.
+
+**If A is spent**, Alice selects B+C. She uses the saved B+C transaction exactly as signed. Removing A from the A+B+C transaction would invalidate its signatures. Assuming activation and the proposed 1,440-block mainnet delay, the original record qualifies at block 1,540. Alice does not restart the clock at block 500.
+
+**Why only one sweep can confirm.** Every pair shares a coin with every other pair. Once B+C confirms, both A+B and A+C require a spent coin. If two anchors were already spent elsewhere, the remaining coin would need another valid record.
+
 ## Security considerations
 
 - **Disclosure before the record.** PSTB relies on the old keys being secure when signing. Previously disclosed keys, shared wallet data and address reuse can defeat the timing assumption. No protocol rule identifies the rightful owner of a compromised key.

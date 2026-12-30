@@ -236,6 +236,28 @@ What if Alice had put D first in the second batch (D, E, C)? She can reuse the m
 
 **Plan separate batches from the start.** Use A, B, C and D, E. Let both records mature before revealing a shared public key. Otherwise, an attacker who recovers the old private key after disclosure could publish a competing record while Alice waits.
 
+### 2-of-3 Quorum Anchors (proposed extension)
+
+**This would require a separate consensus change.** Under the current rules, spending A elsewhere makes a record anchored to A unusable, even if B and C share its key.
+
+Suppose Alice has three coins, A, B and C. She wants to keep the original waiting period if any one coin is spent elsewhere. Her wallet prepares four choices before publishing one record.
+
+```mermaid
+flowchart TD
+    R["Block 100 · One record for ABC, AB, AC and BC"] --> S["Block 500 · A is spent elsewhere"]
+    S --> X["ABC, AB and AC can no longer be used"]
+    S --> Y["B and C are still unspent"]
+    Y --> Z["Block 1,540 · Sweep B and C"]
+```
+
+Alice prepares a separate MuSig2 authorization for each choice, using fresh nonces each time. Each authorization binds the anchor set, the selected coins and their exact list of public key encodings. If all three keys differ, the B+C choice needs only the keys for B and C.
+
+**One 36-byte payload.** The payload contains a four-byte tag and a 32-byte hash. The hash binds three distinct anchor outpoints and their creation heights to a Merkle root covering the authorization messages and their MuSig2 signatures for all four choices. A two-coin sweep carries the missing anchor hash and the Merkle path for its choice in the witness. Nodes must verify the same committed anchor set, check that the sweep spends at least two distinct members and bind the choice and proof to the SHRINCS payment signature.
+
+**If A is spent**, Alice selects B+C. She can choose the destination and fee when she signs the B+C sweep. Assuming activation and the proposed 1,440-block mainnet delay, the original record qualifies at block 1,540. Alice does not restart the clock at block 500.
+
+**Why only one sweep can confirm.** Every pair shares a coin with every other pair. Once B+C confirms, both A+B and A+C require a spent coin. If two anchors were already spent elsewhere, the remaining coin would need another valid record.
+
 ### Automatic Sweep Scheduling
 
 Alice wants to move coin A to P2MR. Her record C1 confirms in block 100. Assume PMKB is active and nobody else knows her old public key. Her wallet prepares the signed sweep and keeps it private. After block 1,539, the wallet broadcasts it for block 1,540, the first eligible block under the proposed mainnet delay.
