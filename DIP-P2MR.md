@@ -1,40 +1,14 @@
-# Post-AI and post-quantum migration for Dogecoin
+# P2MR — Pay to Merkle Root for Dogecoin
 
-| DIP field | Value |
-|---|---|
-| Number | Unassigned |
-| Short name | P2MR |
-| Layer | Consensus (proposed soft fork) |
-| Type | Standards Track |
-| Status | Draft for discussion |
-| Deployment | First Dogecoin SegWit activation, together with P2MR |
-| Alternative later proposals | [PMKB](DIP-PMKB.md) or [PSTB v2](DIP-PSTB.md), subject to separate approval |
+**Draft for discussion · Proposed consensus soft fork · No activation date**
 
 ## What changes?
 
-Dogecoin would activate SegWit and Pay-to-Merkle-Root (P2MR) together. SegWit carries signatures in a separate part of a transaction called the **witness**. P2MR lets the receiver choose which signatures will be needed to spend the coins.
+This proposal activates Segregated Witness (SegWit) and Pay to Merkle Root (P2MR) together. SegWit stores signatures in a separate part of a transaction called the **witness**. Each P2MR address commits to a single spending rule. The receiver chooses that rule when creating the address.
 
-Existing P2PKH addresses keep working. Either [migration option](README.md#migration-options) would change those rules only if activated separately. P2MR can work on its own.
+Existing pay-to-public-key-hash (P2PKH) addresses keep working. Changing how people spend those coins would require a separate decision. The [two alternatives](README.md#migration-options) are PMKB and PSTB.
 
-**Draft status.** The original prototype and the patched test builds differ. The [release checklist](#before-activation) lists the remaining work. Do not send funds before activation.
-
-## Example payment
-
-Alice chooses policy D and backs up two independent keys. Her wallet puts both requirements in one leaf. Bob only needs the address to send 10 DOGE.
-
-```mermaid
-flowchart TD
-    A["Alice · SHRINCS key"] --> C["One leaf requiring both signatures"]
-    B["Alice · Falcon key"] --> C
-    C --> D["Address commits to the 32-byte root"]
-    D --> E["Bob sends 10 DOGE"]
-    E --> F["Alice reveals the leaf and signs the spend twice"]
-    F --> G{"Root matches and both signatures pass?"}
-    G -->|Yes| H["Policy satisfied"]
-    G -->|No| I["Reject"]
-    style H fill:#dcfce7,color:#14532d,stroke:#15803d
-    style I fill:#fee2e2,color:#7f1d1d,stroke:#b91c1c
-```
+**Wait for activation before sending funds.** The address alone cannot tell a sender which rule the network enforces.
 
 ## Choose one policy per address
 
@@ -47,7 +21,7 @@ flowchart TD
 
 ![Four independent single-leaf P2MR addresses. A uses P-521, B uses SHRINCS, C uses Falcon-1024 and D requires both SHRINCS and Falcon-1024.](p2mr-overview.png)
 
-Each column shows a different address. To change policy, spend the coins to a new address. The term “post-AI” describes the motivation for the proposal and gives no security guarantee.
+To change the policy, spend the coins to a new address. For example, a policy D payment requires both signatures each time the receiver spends an output.
 
 ## Specification
 
@@ -55,14 +29,7 @@ Each column shows a different address. To change policy, spend the coins to a ne
 
 Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four initial policies, the [leaf version rules](#future-leaf-versions) and the P2PKH witness reservation together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
 
-| Candidate block | Native P2MR | Ordinary P2PKH spending | Reserved P2PKH witness |
-|---|---|---|---|
-| Before `H_P` | No P2MR protection | Existing rules | Unavailable |
-| From `H_P` until any later migration activation | Four policies enforced | Still valid | Optional and opaque |
-| At and after a separately approved PMKB activation | Same four policies | Subject to [PMKB](DIP-PMKB.md) | Mandatory for covered spends |
-| Alternatively, after PSTB activation | Same four policies plus a restricted d6 commitment | Subject to [PSTB v2](DIP-PSTB.md) | Empty legacy witnesses required |
-
-PSTB uses the existing native reserved-leaf path on the final input of a sweep or the sole input of a refund. A P2MR-only validator checks the reserved leaf's commitment and any ordinary legacy scripts. The later PSTB rules enforce the fixed delays, payment or refund destination and corresponding authorization.
+The optional [PSTB migration](DIP-PSTB.md) would assign a reserved leaf to sweeps and refunds. A P2MR-only node checks the leaf commitment and any legacy scripts. PSTB adds the delay and payment authorization checks.
 
 ### Witness container
 
@@ -110,15 +77,6 @@ R = 4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca
 ### Future leaf versions
 
 A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2` and reserves the even versions from `d4` through `fe`. Reject all other versions. Later leaf activations leave policies A through D unchanged.
-
-**Example — 2-of-3 SHRINCS.** Suppose a later soft fork activates `d4` for this rule. Alice, Bob and Carol each have a different SHRINCS key. Their wallet creates one address that commits to all three keys and requires two signatures.
-
-| Who signs the same payment? | Result after activation |
-|---|---|
-| Alice and Bob, Alice and Carol, or Bob and Carol | Accept if both signatures are valid |
-| Alice alone, even if she signs twice | Reject |
-
-The node checks two distinct key positions and both signatures. Two stateless signatures cost 1,500 units under the current budget.
 
 **Do not use a reserved version before activation.** Anyone who knows the leaf body can satisfy the root check without a signature. Wallets must wait for activation before issuing an address for that version. A sender cannot tell the version from the address alone.
 
@@ -238,48 +196,12 @@ Wait for activation. Restore the keys and check the address before accepting dep
 
 Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save each reservation before signing and prevent reuse across backups and devices. If the position is uncertain, use stateless signing with a verified key or stop. Review Falcon signing for side channels.
 
-## Before activation
+## Compatibility and deployment
 
-- The original prototype lacks the P2PKH witness reservation and the four-policy restriction. Ship both in the first release. Keep existing finality rules.
-- Ratify suite assignments and the interoperability profile. Publish multi-client signing vectors and finalize costs and deployment rules.
-- Test all four policies, wrong keys, changed payments, missing signatures, invalid leaves and extra siblings. Test reserved items of 3, 4, 8,192 and 8,193 bytes and items on the wrong input.
-- Test a reserved leaf before and after activation and across a reorganization. Reject a changed version with the original root. Check that earlier nodes accept valid new spends and upgraded nodes reject missing or repeated signers.
-- Test exact limits, overflow and one unit over each limit. Count queued jobs and verifier calls with warm and cold caches. An over-budget block must start neither. Test same-block spends, forward references and double spends.
-- Test legacy peers with stripped blocks and upgraded peers with full blocks. Cover AuxPoW, compact blocks, pruning and reorganizations. Test each migration separately. Show that a P2MR-only release accepts all otherwise valid blocks under the candidate migration rules.
+Use the same activation condition for witness validation and the Dogecoin coinbase commitment. Legacy peers must be able to validate stripped blocks. Check how each supported release advertises witness support and validates blocks. The [legacy regtest parameters](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) can differ from mainnet.
 
-## Calibration
-
-Single-input tests used the SHRINCS prototype at `a932417e9` and Core `13ab626ec` for transaction sizes. Each transaction had one P2MR output and no annex. Times cover signatures only.
-
-| Policy | SHRINCS mode | Units | Weight (WU) | Median (µs) | 95th percentile (µs) |
-|---|---|---:|---:|---:|---:|
-| A | None | 2,650 | 621 | 474.9 | 504.5 |
-| B | Stateful, depth 1 | 200 | 1,020 | 50.1 | 56.5 |
-| B | Stateful, depth 255 | 200 | 5,091 | 99.8 | 109.8 |
-| B | Stateless | 750 | 6,249 | 313.8 | 339.7 |
-| C | None | 350 | 3,497 | 64.1 | 80.7 |
-| D | Stateful, depth 1 | 550 | 4,132 | 110.5 | 123.2 |
-| D | Stateful, depth 255 | 550 | 8,203 | 161.1 | 178.6 |
-| D | Stateless | 1,100 | 9,361 | 356.2 | 377.6 |
-
-200 units correspond to about 50 µs of depth-one SHRINCS work. Falcon's 95th percentile, rounded up in steps of 50 at that rate, gives 350 units. P-521 keeps its higher experimental floor of 2,650. These charges need tests on more hardware.
-
-### Future leaf and precheck tests
-
-Two local builds of `a932417e9` checked the same 25 candidate blocks. The earlier build treated `d4` as reserved. The upgraded build enforced the [2-of-3 SHRINCS](#future-leaf-versions) example from test height 2,200. This assignment applied only to the experiment.
-
-- **Compatibility.** The earlier build accepted all 13 blocks the upgraded build accepted. After activation, all three signing pairs passed. The upgraded build rejected missing, repeated or invalid signatures. Both builds rejected a wrong root. All 30 `DisconnectBlock` calls restored the expected coins.
-- **Budget.** With 400 units per stateful 2-of-3 input, 100 inputs (40,000 units) passed and 101 failed. A block at exactly 400,000 units passed. One more policy B input (400,200) failed.
-- **Precheck.** Without it, the prototype checked 2,000 signatures before rejecting the 400,200-unit block in 121.89 ms. With the [block-wide precheck](#block-wide-budget-precheck), it rejected the block in 3.94 ms with zero signature checks and zero queued jobs. Timings are single samples.
-
-### Legacy node compatibility
-
-Use `IsWitnessEnabled` for both block checks and the coinbase witness commitment, so P2MR alone turns on SegWit.
-
-Legacy Core `13ab626ec` still reads the old SegWit deployment state. With default regtest settings it [advertised](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/init.cpp#L1633-L1642) `NODE_WITNESS`, received full blocks and rejected them with `unexpected-witness`. With continuous signalling for the old SegWit bit, its [block check](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/validation.cpp#L3163) also rejected the stripped activation block with `bad-witness-nonce-size`.
-
-Mainnet and testnet already set the old SegWit timeout to zero in this revision. In regtest, `-bip9params=segwit:0:0` fixed the service advertisement but not the block check. Only setting the timeout to zero before the [settings are copied](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) fixed both. Upgraded nodes cannot change the rules an old peer enforces. With stripped blocks, legacy, P2MR-only and PMKB builds agreed on every valid block in local tests.
+Before activation, agree on the signature suite numbers, encoding, costs and activation method. Publish test vectors for independent implementations. Verify block limits, compatibility with older nodes, AuxPoW and chain reorganizations. Check each migration separately against a P2MR-only node.
 
 ## References
 
-The supplied *Dogecoin P2MR — One spending policy per address* community draft and diagram dated 20 December 2026 define the policy choices. [BIP 360](https://bips.dev/360/) motivates the root commitment. Signature references include [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final), the [SHRINCS draft](https://github.com/SHRINCS/shrincs-bip/blob/aba7b302fbd97059a52f06c3feb2acde9d3f56e0/SHRINCS.md) and [Falcon parameter sets](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html).
+[BIP 360](https://bips.dev/360/) describes the root commitment approach. Signature references include [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final), the [SHRINCS draft](https://github.com/SHRINCS/shrincs-bip/blob/aba7b302fbd97059a52f06c3feb2acde9d3f56e0/SHRINCS.md) and [Falcon parameter sets](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html).
