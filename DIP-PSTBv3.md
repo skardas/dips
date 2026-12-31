@@ -48,7 +48,7 @@ After the wait, Alice sends the sweep. Its fee is the 0.5 DOGE commitment. Her 1
 
 Use the v2 heights, delay and phases: `H_P < H_C < H_S`, `H_S − H_C ≥ N`, and N is 1,440 blocks on mainnet, 144 on testnet and 10 on regtest. Use the reserved d6 leaf with control byte d7. Require active P2MR rules, NULLDUMMY and [BIP 68](https://bips.dev/68/) as in v2.
 
-v3 is a **separate deployment**. It cannot be active at the same time as v2 or PMKB. All tags use `v3`, so v2 data never validates under v3.
+v3 is a **separate deployment**. It cannot be active at the same time as v2 or PMKB. All tags use `v3`, so a v2 sweep never validates under v3.
 
 **Phase 1 (H_C to H_S − 1)** and **phase 2 (from H_S)** follow v2. In phase 2, any exact P2PKH input requires the full v3 sweep below. Every d6 spend must be the last input of a valid sweep or the only input of a valid refund.
 
@@ -83,12 +83,6 @@ Enforce [BIP 66](https://bips.dev/66/) strict DER on every legacy signature, as 
 
 The locktime works as in v2. The sweep cannot confirm before H_S, and from H_S every P2PKH spend must be a full sweep.
 
-**Rejected alternatives.**
-
-- *0x83 with one `6a 20 <M>` output per legacy input.* The recipient is free inside the sweep, but it costs 43 bytes per input.
-- *0x02 (NONE), signed after funding.* No extra bytes and a free recipient, but no proof of possession: the commitment can be made with the public keys alone.
-- *0x82 (NONE | ANYONECANPAY).* Not safe. The signature names no key. Once a sweep is broadcast, anyone can copy a signature, fund their own commitment and sweep that coin after N blocks.
-
 ### 1. Sign the template
 
 Choose a fresh migration key P. Build the template T0: the sweep without its last input.
@@ -99,7 +93,7 @@ T0 = version 2, locktime H_S − 1,
      outputs : one output, value V, script 52 20 || R
 ```
 
-Each legacy key signs its input with 0x81. V is at most the sum of the legacy coins. The simple choice is V equal to that sum; then the fee of the sweep is the commitment value.
+Each legacy key signs its input with 0x81. Wallets should set V to the sum of the legacy coins; then the fee of the sweep is the commitment value. Consensus only requires that V is positive and that the sweep pays a fee of zero or more.
 
 ```text
 X = SHA256d(stripped serialization of T0, with all scriptSigs)
@@ -108,7 +102,7 @@ C = T("DogePQ/PSTB/v3/Record", G || X)
 
 C is the only plan hash. T0 already holds the outpoints, the public keys, the signatures and R, so no other hash is needed.
 
-**What the commitment proves.** X covers the signatures. Only someone who holds every legacy private key can make a C that will pass. A public key alone is not enough. This is the same proof of possession as in v2.
+**What the commitment proves.** X covers the signatures. A commitment that will pass needs a valid signature from every legacy key. A public key alone is not enough. Someone who gets a signed template can also build such a commitment without the private keys, but that sweep still pays only to R and still needs a release signature from P.
 
 ### 2. Create the spendable commitment
 
@@ -171,8 +165,10 @@ Q is 200 for stateful and 750 for stateless SHRINCS. Enforce the [P2MR limits](D
 
 ## Wallet operation and security
 
-- **The migration key owns the coins after the sweep.** Back up P before you fund the commitment. For a key that will hold coins for a long time, prefer a stateless key: a stateful key has few signatures, and each release, refund and later payment uses one.
-- **The fee of the sweep is fixed at funding.** It is the commitment value plus any part of the coins that T0 leaves out. Choose a commitment that covers a good fee. If the fee is too low later, pay for the sweep with a child transaction from the migration key's output.
+- **The migration key owns the coins after the sweep.** Back up P before you fund the commitment. For a key that will hold coins for a long time, prefer a stateless key: a stateful key has few signatures, and each release, refund and later payment uses one. Never restore an old backup of a stateful key and sign again: using one position twice can show the key.
+- **The fee of the sweep is fixed at funding.** It is the commitment value plus any part of the coins that T0 leaves out. Choose a commitment that covers a good fee. A child transaction from the migration key's output can raise the fee, but only if nodes accept the sweep into their mempool first.
+- **Do not let a sweep wait.** Sending the sweep shows the public keys. If it stays unconfirmed for more than N blocks, an attacker who can break a key has time to make a commitment and compete. If the fee is too low, fund a new commitment for the same template with a higher value; this needs a new wait.
+- **Reorganizations near H_S.** If a reorganization goes back below H_S, coins whose keys a sweep has shown can be spent by ordinary P2PKH rules again. Wait some blocks after H_S before the first sweep, as in v2.
 - **Fund from post-quantum coins.** A funding transaction that spends a P2PKH coin shows that address's public key. If a coin of the plan sits at the same address, it loses its protection. Fund the commitment from P2MR coins or through a sponsor. A sponsor does not get the commitment value back.
 - **Keep the signed template private.** Its signatures do not expire. Anyone who gets it can only make a sweep that pays the same value to P, and still needs a release signature from P. But do not sign two templates with the same key P and the same output value.
 - **The signed template is needed for the sweep.** Keep it with the wallet backup. If it is lost, the legacy keys can sign again, but that needs a new commitment and a new wait.
@@ -197,6 +193,14 @@ Run the v2 checks for both paths. Also test:
 - the template alone, without the commitment, before and after H_S (it must fail),
 - a 40-byte body, a refund signed by another key and a refund that pays to another script (all must fail),
 - a commitment funded with a small and with a large value (both sweeps and both refunds must work).
+
+## Appendix: rejected alternatives
+
+Earlier drafts of v3 tried other signature types.
+
+- *0x83 with one `6a 20 <M>` output per legacy input.* The recipient is free inside the sweep, but it costs 43 bytes per input.
+- *0x02 (NONE), signed after funding.* No extra bytes and a free recipient, but no proof of possession: the commitment can be made with the public keys alone.
+- *0x82 (NONE | ANYONECANPAY).* Not safe. The signature names no key. Once a sweep is broadcast, anyone can copy a signature, fund their own commitment and sweep that coin after N blocks.
 
 ## References
 
