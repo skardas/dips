@@ -23,6 +23,8 @@ Existing pay-to-public-key-hash (P2PKH) addresses keep working. Changing how peo
 
 To change the policy, spend the coins to a new address. For example, a policy D payment requires both signatures each time the receiver spends an output.
 
+**Why does policy A use ECDSA on P-521 instead of Schnorr?** Many hardware security modules (HSMs) already support ECDSA on P-521. Support for Schnorr signatures is less common. Choosing ECDSA makes it easier for exchanges and custodians to keep using their existing signing hardware.
+
 ## Specification
 
 ### Deployment boundary
