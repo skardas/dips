@@ -6,6 +6,8 @@ These proposals are open for discussion. None has an activation date.
 
 [**P2MR**](DIP-P2MR.md) introduces Segregated Witness (SegWit) and a new address type. The receiver chooses which signatures a payment will require. P2MR can activate on its own. Existing pay-to-public-key-hash (P2PKH) addresses would keep working.
 
+[**P2MR Plus**](DIP-P2MR-PLUS.md) extends P2MR with three hybrid signature policies, time-locked payments and an optional delayed recovery path. It can activate independently of PSTB.
+
 A later soft fork could adopt [**PSTB**](DIP-PSTB.md) to move existing P2PKH coins. It uses a public commitment, a waiting period and a final payment called a **sweep**.
 
 - **What the owner approves:** a handover. Each old key signs one output that pays all the coins to a new migration key.
