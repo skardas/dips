@@ -21,7 +21,7 @@ Alice has 100 DOGE in old coins. In the preparation phase her wallet makes a mig
 
 After the wait, Alice sends the sweep. Its fee is the 0.5 DOGE commitment. Her 100 DOGE now sit at the migration key's P2MR address. Later she pays a shop 20 DOGE from there, like any other P2MR payment.
 
-Suppose preparation starts at block 1,000,000 and migration becomes mandatory at 1,020,160. This gives owners about two weeks at the target block rate. Alice funds her commitment at 1,010,000. It completes the 1,440-block wait at 1,011,440 and can be spent in block 1,020,160. A commitment funded at 1,020,000 must wait until 1,021,440. These are examples, not scheduled heights.
+The wait counts from the block h in which the commitment is confirmed. The sweep can be spent from block max(H_S, h + N). On mainnet N is 1,440 blocks, about one day. So a commitment funded early in the preparation phase can be spent right at H_S, and one funded less than N blocks before H_S waits until h + N.
 
 ## Consensus rules
 
