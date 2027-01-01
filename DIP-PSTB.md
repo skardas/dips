@@ -54,7 +54,7 @@ A first-DIP node already accepts the mixed transaction with empty legacy witness
 
 ### Encoding and sweep transaction shape
 
-Use canonical CompactSize `CS`, `V(x) = CS(len(x)) || x`, and the [P2MR tagged hash T](DIP-P2MR.md#single-leaf-commitment). Concatenate in wire order. Integer widths are little-endian. Hashes are raw bytes. Hex constants are bytes. Use standard Dogecoin money ranges, checked sums and minimal pushes. Reject unexpected fields, lengths, trailing bytes and noncanonical encodings. All tags in this document use version 3 (`DogePQ/PSTB/v3/...`).
+Use canonical CompactSize `CS`, `V(x) = CS(len(x)) || x`, and the [P2MR tagged hash T](DIP-P2MR.md#single-leaf-commitment). Concatenate in wire order. Integer widths are little-endian. Hashes are raw bytes. Hex constants are bytes. Use standard Dogecoin money ranges, checked sums and minimal pushes. Reject unexpected fields, lengths, trailing bytes and noncanonical encodings. All tags in this document start with `DogePQ/PSTB/`.
 
 P is the 48-byte SHRINCS migration key. R is its [policy B root](DIP-P2MR.md#single-leaf-commitment). G is the genesis hash.
 
@@ -99,7 +99,7 @@ Each legacy key signs its input with 0x81. Wallets should set V to the sum of th
 
 ```text
 X = SHA256d(stripped serialization of T0, with all scriptSigs)
-C = T("DogePQ/PSTB/v3/Record", G || X)
+C = T("DogePQ/PSTB/Record", G || X)
 ```
 
 X is the transaction id of T0. T0 leaves out the last input completely and encodes the count n. There is no placeholder input, witness marker, flag or stack. Keep every scriptSig byte. T0 is a private signing template, never a broadcast transaction. Adding the last input keeps the legacy signatures valid. Adding, removing or reordering a legacy input changes X.
@@ -133,7 +133,7 @@ At release the owner adds the commitment input to T0. Then the migration key sig
 ```text
 coin(i) = amount:i64 || V(previous_scriptPubKey)
 Y = SHA256d(stripped serialization of the complete sweep including the last input)
-D = T("DogePQ/PSTB/v3/Release",
+D = T("DogePQ/PSTB/Release",
       G || Y || CS(n+1) || coin(0) || ... || coin(n))
 ```
 
@@ -169,7 +169,7 @@ A refund can mature during preparation if the window is long enough. It does not
 
 ```text
 Y_f = SHA256d(stripped serialization of the refund transaction)
-D_f = T("DogePQ/PSTB/v3/Refund", G || Y_f || coin(0))
+D_f = T("DogePQ/PSTB/Refund", G || Y_f || coin(0))
 ```
 
 6. Apply the normal UTXO, undo and branch checks. After a reorganization, check the age and the unspent status again for the next block. A refund and a sweep that spend the same commitment conflict, even in the same candidate block.
