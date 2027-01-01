@@ -86,7 +86,7 @@ R = 4dd23efbec5bcbb8bc9edcb7b2d92a0459ccc55ad998284470980dc7216eeeca
 
 ### Future leaf versions
 
-A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2` and reserves the even versions from `d4` through `fe`. Reject all other versions. Later leaf activations leave policies A through D unchanged.
+A later soft fork can add a new signature algorithm or a rule that requires several signatures. The address format stays the same. Each address still commits to one leaf. The first deployment activates only `d2`. It reserves the even versions from `d4` through `fe`, and also `c0` and `c2`, the versions Bitcoin uses for tapscript and in the Waystone draft. Reject all other versions. Later leaf activations leave policies A through D unchanged.
 
 **Do not use a reserved version before activation.** Anyone who knows the leaf body can satisfy the root check without a signature. Wallets must wait for activation before issuing an address for that version. A sender cannot tell the version from the address alone.
 
@@ -115,13 +115,15 @@ For `d2`, require the stack `[hash_type, signer_items…, body, control, optiona
 
 ### SHRINCS context and signer encoding
 
-In profile v1 a signer item is exactly `00 || public_key || signature`, with no inner length prefixes. SHRINCS v0.2.0 uses the fixed 23-byte ASCII context `dogecoin/segwit-p2mr/v1`. Split the public key into three 16-byte fields `pk_seed || sl_root || sf_root`. For signer digest M, the internal contextualized string is `00 17 || context || sf_root || M` in stateless mode and `00 17 || context || sl_root || M` in stateful mode. The prefix bytes are hexadecimal. The context is absent from the wire. The first signature byte is the indicator. Hex `ff` selects stateless mode. For every other indicator b, compute the exact length in bytes as follows.
+In profile v1 a signer item is exactly `00 || public_key || signature`, with no inner length prefixes. SHRINCS follows [BIP 363](https://github.com/bitcoin/bips/pull/2407) (commit `19e3902`) and uses the fixed 23-byte ASCII context `dogecoin/segwit-p2mr/v1`. Split the public key into three 16-byte fields `pk_seed || sl_root || sf_root`. For signer digest M, the internal contextualized string is `00 17 || context || sf_root || M` in stateless mode and `00 17 || context || sl_root || M` in stateful mode. The prefix bytes are hexadecimal. The context is absent from the wire. The first signature byte is the indicator. Hex `ff` selects stateless mode. For every other indicator b, compute the exact length in bytes as follows. The leaf index is at most 32 bits, as in BIP 363. When depth is below 32, the index must be below 2^depth.
 
 ```text
 depth  = 255 - b
-width  = min(8, ceil(depth / 8))
+width  = ceil(min(depth, 32) / 8)
 length = 17 + width + 514 + 16 * depth
 ```
+
+A stateful signature is 548 to 4,615 bytes.
 
 ### Spend and signer digests
 
@@ -204,4 +206,4 @@ Regression tests should submit identical AuxPoW block bytes to both implementati
 
 ## References
 
-[BIP 360](https://bips.dev/360/) describes the root commitment approach. Signature references include [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final), the [SHRINCS draft](https://github.com/SHRINCS/shrincs-bip/blob/aba7b302fbd97059a52f06c3feb2acde9d3f56e0/SHRINCS.md) and [Falcon parameter sets](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html).
+[BIP 360](https://bips.dev/360/) describes the root commitment approach. Signature references include [FIPS 186-5](https://csrc.nist.gov/pubs/fips/186-5/final), [BIP 363 SHRINCS](https://github.com/bitcoin/bips/pull/2407) (commit `19e39029f73ff8a1b096ec67798d8d9675955406`) and [Falcon parameter sets](https://openquantumsafe.org/liboqs/algorithms/sig/falcon.html).
