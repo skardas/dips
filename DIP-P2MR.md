@@ -6,7 +6,7 @@
 
 This proposal activates Segregated Witness (SegWit) and Pay to Merkle Root (P2MR) together. SegWit stores signatures in a separate part of a transaction called the **witness**. Each P2MR address commits to a single spending rule. The receiver chooses that rule when creating the address.
 
-Existing pay-to-public-key-hash (P2PKH) addresses keep working. Changing how people spend those coins would require a separate decision. The [two alternatives](README.md#migration-options) are PMKB and PSTB.
+Existing pay-to-public-key-hash (P2PKH) addresses keep working. Changing how people spend those coins would require a separate decision. The [PSTB proposal](DIP-PSTB.md) describes how to move them. See [Migration options](README.md#migration-options).
 
 **Wait for activation before sending funds.** The address alone cannot tell a sender which rule the network enforces.
 
@@ -15,7 +15,7 @@ Existing pay-to-public-key-hash (P2PKH) addresses keep working. Changing how peo
 | Policy | Required on every spend | Wallet consequence |
 |---|---|---|
 | A | ECDSA on P-521 | Small classical signature. No post-quantum protection. |
-| B | SHRINCS | One hash-based signing key. This is the root format used by both migration drafts. |
+| B | SHRINCS | One hash-based signing key. The PSTB migration key uses this root format. |
 | C | Falcon-padded-1024 | One lattice-based signing key. |
 | D | SHRINCS **and** Falcon-padded-1024 | Generate independent keys. Losing either key without a usable backup locks the funds. |
 
@@ -29,7 +29,7 @@ To change the policy, spend the coins to a new address. For example, a policy D 
 
 ### Deployment boundary
 
-Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four initial policies, the [leaf version rules](#future-leaf-versions) and the P2PKH witness reservation together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
+Let `H_P` be the first block enforcing this DIP. Determine deployment state from the candidate block’s parent. Before `H_P`, existing rules apply. From `H_P` onward, nodes enforce the witness container, all four initial policies and the [leaf version rules](#future-leaf-versions) together. Mainnet and testnet heights and the signaling mechanism remain unassigned.
 
 The optional [PSTB migration](DIP-PSTB.md) would assign a reserved leaf to sweeps and refunds. A P2MR-only node checks the leaf commitment and any legacy scripts. PSTB first protects commitments and allows eligible refunds. A second height makes migration mandatory for P2PKH spends.
 
@@ -48,7 +48,7 @@ Adopt the transaction serialization and stripped peer view of [BIP 144](https://
 - Keep the 1,000,000-byte stripped block limit, 4,000,000 weight-unit limit and existing legacy signature-operation limits. Weight equals three times stripped size plus total serialized size.
 - When witness data is present, require the witness commitment in the **Dogecoin coinbase**, including for AuxPoW blocks. A parent-chain coinbase cannot substitute for it. Reject missing or inconsistent commitments.
 - Witness version 0 spends fail. Versions 1 and 3 through 16 retain reserved upgrade semantics and are nonstandard for relay. Witness version 2 requires the native 32-byte program below. Reject P2SH-wrapped P2MR spends.
-- Non-witness inputs require an empty witness except for the explicit P2PKH reservation below. The coinbase reserved value follows the witness commitment rules.
+- Non-witness inputs require an empty witness, as in BIP 141. The coinbase reserved value follows the witness commitment rules.
 
 ### Address and output
 
@@ -75,7 +75,7 @@ R             = T("TapLeaf", d2 || V(body))
 
 Flags must be zero. Each clause requires one signature from its sole committed key. Only the ordered suite lists A = [P-521], B = [SHRINCS], C = [Falcon] and D = [SHRINCS, Falcon] are valid. SHRINCS uses suite byte `04`. DogeGo profile v1 provisionally uses `05` for P-521 and `06` for Falcon-padded-1024. Network-wide allocation remains open. Changing a suite byte changes the commitment. Reject unknown suites, extra clauses, alternate orders, key paths, time locks inside the leaf and nonzero Merkle depth.
 
-**Policy B example.** For a 48-byte public key P, the 37-byte body is `00 01 04 01 01 || K(04,P)`. The root is `T("TapLeaf", d2 || 25 || body)`, with hexadecimal length `25`. This same function derives the PMKB binding root without creating a funded output.
+**Policy B example.** For a 48-byte public key P, the 37-byte body is `00 01 04 01 01 || K(04,P)`. The root is `T("TapLeaf", d2 || 25 || body)`, with hexadecimal length `25`.
 
 For a serialization-only test, let P be the 48 consecutive bytes from hex 00 through 2f. This fixture tests the commitment calculation only. It carries no claim of a spendable key.
 
@@ -185,20 +185,8 @@ From `H_P`, count native P2MR spends. After a separate migration activation, inc
 Check the whole block before starting or queuing any signature checks, including legacy checks.
 
 1. Start at zero. Skip the coinbase input. Resolve previous outputs in transaction order using the parent UTXO view and temporary changes. Apply coinbase maturity. Reject missing inputs, forward references and double spends. Identify each policy from the spent output.
-2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After migration activation, include the applicable [PMKB](DIP-PMKB.md#block-wide-budget-precheck) or [PSTB](DIP-PSTB.md#verification-budget) cost.
+2. Check framing and lengths. Apply the [leaf version rules](#spend-verification) before pricing the signatures. Count both policy D checks. After migration activation, include the [PSTB](DIP-PSTB.md#verification-budget) cost.
 3. Check input and transaction limits. Add each transaction once. Reject totals above 400,000. On success, use the same parent and block for full validation. Discard temporary accounting on every exit.
-
-### P2PKH witness reservation
-
-This is the only exception for ordinary non-witness inputs. It is part of the first deployment even if the second DIP is never adopted.
-
-A non-coinbase transaction may carry a nonempty legacy witness only if **every** spent output is exactly `76 a9 14 <20 bytes> 88 ac`. The PMKB Witness on input zero must contain exactly one item beginning with ASCII `PMKB` (`50 4d 4b 42`) and measuring **4 through 8,192 bytes inclusive**, including that prefix. Every other witness must be empty. All ordinary script checks still apply. An entirely empty witness remains valid.
-
-Check the reservation against the complete spent-output vector. For a matching transaction, pass an empty witness view to the legacy script checker for input zero only. Preserve the original transaction for wtxid, weight, coinbase commitment and later PMKB validation. Keep every legacy check enabled. All other inputs follow their usual witness rules. A first-DIP node must continue to recognize the reservation even after other nodes upgrade.
-
-Before PMKB activates, the bytes after the prefix are opaque. Nodes enforce the framing, weight and block commitment only. Reserved items are nonstandard by default. Wallets must not broadcast migration proofs in this interval. A node implementing only this DIP must accept a later, otherwise valid PMKB block without understanding the proof.
-
-**Why reserve this space now?** Standard BIP 141 rejects a nonempty P2PKH witness. This exception lets PMKB add checks later by narrowing what nodes already accept. Without the exception, the proposed later deployment would require changing the witness format or the upgrade plan.
 
 ## Wallet safety
 
@@ -210,7 +198,7 @@ Use stateless SHRINCS by default. Stateful signing uses numbered positions. Save
 
 Use the same activation condition for witness validation and the Dogecoin coinbase commitment. Legacy peers must be able to validate stripped blocks. Check how each supported release advertises witness support and validates blocks. The [legacy regtest parameters](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/chainparams.cpp#L408-L430) can differ from mainnet.
 
-Before activation, agree on the signature suite numbers, encoding, costs and activation method. Publish test vectors for independent implementations. Verify block limits, compatibility with older nodes, AuxPoW and chain reorganizations. Check each migration separately against a P2MR-only node.
+Before activation, agree on the signature suite numbers, encoding, costs and activation method. Publish test vectors for independent implementations. Verify block limits, compatibility with older nodes, AuxPoW and chain reorganizations. Check the migration separately against a P2MR-only node.
 
 Regression tests should submit identical AuxPoW block bytes to both implementations on the same parent. Compare the accept or reject result and tip hash before and at `H_P`. Include both dummy encodings, a relative time lock, a one-block-early spend and an exact-age spend.
 

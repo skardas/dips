@@ -38,7 +38,7 @@ first sweep block = max(H_S, h + N)
 
 Both heights must be fixed before signing begins. Choose a window longer than N to allow time to fund, confirm and recover from reorganizations. The formula assumes all other rules, including coinbase maturity, pass.
 
-**Before H_C.** P2MR treats d6 as a reserved leaf. Do not fund it. Outputs confirmed before H_C never qualify as PSTB commitments. Determine deployment state from the candidate parent. Require active P2MR and [BIP 68](https://bips.dev/68/) rules. This deployment assigns d6 with control byte d7. It cannot be active at the same time as PMKB.
+**Before H_C.** P2MR treats d6 as a reserved leaf. Do not fund it. Outputs confirmed before H_C never qualify as PSTB commitments. Determine deployment state from the candidate parent. Require active P2MR and [BIP 68](https://bips.dev/68/) rules. This deployment assigns d6 with control byte d7.
 
 Both phases inherit [P2MR's legacy script and sequence rules](DIP-P2MR.md#legacy-script-and-sequence-rules), including NULLDUMMY. BIP 68 must already apply to all eligible transactions by H_C. Checking only the age of a d6 output is not enough. A regtest deployment uses the P2MR activation boundary for BIP 68, even when ordinary CSV signaling has not completed.
 
@@ -47,10 +47,10 @@ Both phases inherit [P2MR's legacy script and sequence rules](DIP-P2MR.md#legacy
 **Phase 2, from H_S.** Apply all of the following rules.
 
 1. Reject new exact P2PKH outputs (`76 a9 14 <20 bytes> 88 ac`), including change, zero-value outputs and Dogecoin coinbase payouts. This does not apply to the AuxPoW parent coinbase.
-2. For each non-coinbase transaction, inspect the actual spent outputs and revealed native P2MR leaves. **Any exact P2PKH input requires the full sweep below.** Every d6 spend must be either the last input of a valid sweep or the only input of a valid delayed refund under section 5. Reject any other combination, including the PMKB reserved witness. Other transactions keep their existing rules.
+2. For each non-coinbase transaction, inspect the actual spent outputs and revealed native P2MR leaves. **Any exact P2PKH input requires the full sweep below.** Every d6 spend must be either the last input of a valid sweep or the only input of a valid delayed refund under section 5. Reject any other combination. Other transactions keep their existing rules.
 3. For both paths require `h >= H_C`. For a sweep require `candidate_height >= max(H_S, h + N)`. Recheck the selected branch after a reorganization. Mempools and miners apply the rules for the next block.
 
-A first-DIP node already accepts the mixed transaction with empty legacy witnesses and a native reserved leaf that satisfies the root check. PSTB tightens that leaf's rules and P2PKH spends. It does not use or widen the [PMKB witness reservation](DIP-P2MR.md#p2pkh-witness-reservation). Earlier relay policy may still reject it. Compatibility must be tested with actual binaries.
+A first-DIP node already accepts the mixed transaction with empty legacy witnesses and a native reserved leaf that satisfies the root check. PSTB tightens that leaf's rules and P2PKH spends. Earlier relay policy may still reject it. Compatibility must be tested with actual binaries.
 
 ### Encoding and sweep transaction shape
 
@@ -243,6 +243,6 @@ Other legacy signature types were studied and rejected.
 
 ## References
 
-- [PMKB alternative](DIP-PMKB.md) and [common P2MR rules](DIP-P2MR.md)
+- [Common P2MR rules](DIP-P2MR.md)
 - [Dogecoin legacy signature serialization](https://github.com/dogecoin/dogecoin/blob/13ab626ec4d18fdf4e6c82eac8b84e8831cbc667/src/script/interpreter.cpp)
 - [Transaction locktime](https://bips.dev/65/#motivation), [BIP 66](https://bips.dev/66/), [BIP 68](https://bips.dev/68/), [BIP 112](https://bips.dev/112/) and [BIP 141](https://bips.dev/141/)
