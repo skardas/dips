@@ -9,7 +9,7 @@ PSTB lets owners move pay-to-public-key-hash (P2PKH) coins to a new post-quantum
 1. **Sign.** Make a new migration key P. Each legacy key signs a template with one output: all the coins go to P's own address. Keep the signed template private.
 2. **Commit.** The commitment holds the hash of the signed template. So only someone who holds every legacy private key can make it. The owner or a sponsor funds it. This output holds real DOGE.
 3. **Wait, then sweep.** After the delay, add the commitment as the last input. The migration key signs the complete sweep. The coins are now post-quantum coins of P.
-4. **Pay, when you like.** P spends the coins with a normal P2MR transaction. The recipient and the fee are free.
+4. **Pay, when you like.** P spends the coins with a normal P2MR transaction. The owner chooses the recipient and fee for that payment.
 
 Nodes check the commitment in the set of unspent transaction outputs (UTXOs). Its creation height proves its age. The wallet needs no historical transaction or Merkle proof. Each unused commitment stays in the UTXO set until a sweep or a [delayed refund](#5-delayed-refund) spends it.
 
@@ -95,7 +95,15 @@ T0 = version 2, locktime H_S − 1,
      outputs : one output, value V, script 52 20 || R
 ```
 
-Each legacy key signs its input with 0x81. Wallets should set V to the sum of the legacy coins. Then the fee of the sweep is the commitment value. Consensus only requires that V is positive and that the sweep pays a fee of zero or more. Every signer must check R, V and the other inputs on its own. The 0x81 flag alone does not prove who owns the other inputs.
+Each legacy key signs its input with 0x81. Let L be the sum of the legacy input values and F the value of the commitment spent by the sweep.
+
+```text
+sweep fee = L + F − V
+```
+
+Consensus requires V > 0 and a nonnegative sweep fee. Wallets should set V = L so that the sweep fee equals F. A smaller V adds the difference to the fee. If V exceeds L, part of F goes to the output. The funding transaction pays its own fee separately.
+
+Every signer must check R, V and the other inputs on its own. The 0x81 flag alone does not prove who owns the other inputs.
 
 ```text
 X = SHA256d(stripped serialization of T0, with all scriptSigs)
@@ -116,7 +124,7 @@ root = T("TapLeaf", d6 || V(body))
 scriptPubKey = 52 20 || root                      # 34 bytes
 ```
 
-The publisher needs only this script and a value. A dedicated payment, an unrelated transaction or a Dogecoin coinbase can create the output. The funding transaction must satisfy the active rules on its own. The value may be any positive amount. The sweep adds it to the fee, and a refund returns it. Dust, relay and sponsorship terms are separate wallet matters. The wallet checks the actual outpoint and value before relying on them. No separate publisher signature is needed.
+The publisher needs only this script and a value. A dedicated payment, an unrelated transaction or a Dogecoin coinbase can create the output. The funding transaction must satisfy the active rules on its own. The value may be any positive amount. A sweep counts it as an input. A refund returns it to the migration key minus the refund fee. Dust, relay and sponsorship terms are separate wallet matters. The wallet checks the actual outpoint and value before relying on them. No separate publisher signature is needed.
 
 The body holds the 48-byte migration key P. For every d6 spend, sweep or refund, the signing key is P from the body, and R is the policy B root of that P. There is no tag and no N in the body. The d6 leaf and the exact length of 80 bytes identify it, and the input's sequence carries N.
 
@@ -153,7 +161,7 @@ Use D as the signer digest under the [P2MR SHRINCS profile](DIP-P2MR.md#shrincs-
 1. Apply the shared block precheck below. Check the shape above, all normal input and output rules, sequence locks, maturity and the activation state of the candidate branch. Never take eligibility from a height that the transaction supplies.
 2. Take P from the body. Require that the one output pays `52 20 || R`, where R is the policy B root of P.
 3. Remove only the last input and reserialize to get T0. Compute X and C. Require that C equals the first 32 bytes of the body, and that the root of the body equals the commitment program. Apply the common P2MR root and control checks.
-4. Check each legacy ECDSA signature against the complete sweep with exactly 0x81. Verify the SHRINCS signature against P and D. Reject any failure. Include the last input's value in the fee.
+4. Check each legacy ECDSA signature against the complete sweep with exactly 0x81. Verify the SHRINCS signature against P and D. Reject any failure. Include the last input's value in the input total when calculating the fee.
 5. Spend all inputs with the ordinary UTXO and undo rules. Recheck after disconnects and on each candidate branch. Cache entries must respect spent data, witness, activation and branch context. No historical transaction lookup, Merkle proof, separate commitment index, new block header field or extra coinbase commitment is needed.
 
 ### 5. Delayed refund
@@ -200,9 +208,9 @@ The cost grows only in a straight line with n. A stateless sweep fits 39,250 leg
 
 - **Before signing**, check that H_C is enforced and that both heights are fixed on the intended network. Check the legacy locktime, every sequence, R and V. Do not postpone H_S after collecting signatures. Old signatures keep their original locktime even if the network changes its schedule.
 - **The migration key owns the coins after the sweep.** Back up P before you fund the commitment. For a key that will hold coins for a long time, prefer a stateless key. A stateful key has few signatures, and each release, refund and later payment uses one. Never restore an old backup of a stateful key and sign again: using one position twice can show the key.
-- **Before funding**, check the template and the commitment value. The value is the sweep fee. Check the verification cost and relay limits. Keep T0 and the signing state of P private. Back up the funding outpoint.
-- **The fee of the sweep is fixed at funding.** It is the commitment value plus any part of the coins that T0 leaves out. Choose a commitment that covers a good fee.
-- **Do not let a sweep wait.** Sending the sweep shows the public keys. If it stays unconfirmed for more than N blocks, an attacker who can break a key has time to make a commitment and compete. If the fee is too low, fund a new commitment for the same template with a higher value. This needs a new wait.
+- **Before funding**, check the template and the commitment value. Calculate the sweep fee from L, F and V. Check the verification cost and relay limits. Keep T0 and the signing state of P private. Back up the funding outpoint.
+- **For a given template and funding outpoint, the sweep fee is fixed.** The Core wallet defaults to V = L and limits V to at most L. This limit is wallet policy.
+- **Do not let a sweep wait.** Sending the sweep shows the public keys. If it stays unconfirmed for more than N blocks, an attacker who can break a key has time to make a commitment and compete. If the fee is too low, check whether [CPFP](#optional-cpfp) is available. Another option is to fund the same template with a larger commitment. The new outpoint requires its own wait and release signature.
 - **Reorganizations near H_S.** If a reorganization goes back below H_S, coins whose keys a sweep has shown can be spent by ordinary P2PKH rules again. Wait some blocks after H_S before the first sweep. If the tip falls below H_S, stop releasing sweeps and recheck any pending transactions. Below H_C, d6 is reserved again. Stop funding and check every affected outpoint before you continue.
 - **After any reorganization**, check the age again. Check that every legacy coin is still older than the commitment. A different funding outpoint needs a new release signature.
 - **Fund from post-quantum coins.** A funding transaction that spends a P2PKH coin shows that address's public key. If a coin of the plan sits at the same address, it loses its protection. Fund the commitment from P2MR coins or through a sponsor. A sponsor does not get the commitment value back.
@@ -215,7 +223,23 @@ The cost grows only in a straight line with n. A stateless sweep fits 39,250 leg
 
 ### Optional CPFP
 
-The owner can spend the unconfirmed sweep output with the migration key and pay a higher fee in that child transaction. This is called child pays for parent (CPFP). It leaves the sweep unchanged. It works only if nodes accept the sweep into their mempool first. Check that peers accept the package. Miners decide whether to include it.
+The owner can use the migration key to spend the unconfirmed sweep output in a child transaction. A child with a higher fee rate raises the combined fee rate without changing the sweep, its signatures or its original fee.
+
+```text
+package fee rate = (sweep fee + child fee) / (sweep vsize + child vsize)
+```
+
+- If a node already has the sweep in its mempool, send the child on its own.
+- If the sweep falls below the node's fee floor, a node with PSTB package support can accept the sweep and child together. A peer without this support may reject the sweep and never relay the pair.
+
+In the experimental Core wallet, `createpstbcpfp` signs the child without broadcasting it. The child returns V minus the child fee to the same migration address. To submit both transactions, pass the sweep first and the child second to `submitpackage`.
+
+For package admission, the sweep must spend confirmed inputs and pass all checks other than the fee floor. The child's only input must spend output 0 of the sweep. The child must meet its own fee floor. For the combined virtual size, the total fee must meet the higher of these two thresholds:
+
+1. The minimum relay fee plus applicable dust fees for both transactions.
+2. The current mempool minimum fee.
+
+These are optional mempool and relay policies. Local acceptance does not guarantee relay or mining. CPFP cannot shorten the commitment delay.
 
 ## Open questions
 
