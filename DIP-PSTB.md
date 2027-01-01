@@ -87,7 +87,7 @@ Ordinary transaction finality prevents inclusion before H_S. From H_S, the full 
 
 ### 1. Sign the template offline
 
-Choose a fresh migration key P and derive R. Build the template T0: the sweep without its last input.
+Choose a migration key P and derive R. Prefer a fresh key for privacy. Build the template T0: the sweep without its last input.
 
 ```text
 T0 = version 2, locktime H_S − 1,
@@ -199,7 +199,8 @@ The cost grows only in a straight line with n. A stateless sweep fits 39,250 leg
 - **Reorganizations near H_S.** If a reorganization goes back below H_S, coins whose keys a sweep has shown can be spent by ordinary P2PKH rules again. Wait some blocks after H_S before the first sweep. If the tip falls below H_S, stop releasing sweeps and recheck any pending transactions. Below H_C, d6 is reserved again. Stop funding and check every affected outpoint before you continue.
 - **After any reorganization**, check the age again. Check that every legacy coin is still older than the commitment. A different funding outpoint needs a new release signature.
 - **Fund from post-quantum coins.** A funding transaction that spends a P2PKH coin shows that address's public key. If a coin of the plan sits at the same address, it loses its protection. Fund the commitment from P2MR coins or through a sponsor. A sponsor does not get the commitment value back.
-- **Keep the signed template private.** Its signatures do not expire. Anyone who gets it can only make a sweep that pays the same value to P, and still needs a release signature from P. But do not sign two templates with the same key P and the same output value.
+- **Keep the signed template private.** Its signatures do not expire. Anyone who gets it can only make a sweep that pays the same value to P, and still needs a release signature from P.
+- **Reusing a migration key.** The same migration key P may be used for multiple commitments, even when different templates have the same output value. Each distinct sweep requires a separate SHRINCS release signature covering the complete transaction. Wallets must enforce stateful signing limits and must never reuse a stateful signature index.
 - **The signed template is needed for the sweep.** Keep it with the wallet backup. If it is lost, the legacy keys can sign again, but that needs a new commitment and a new wait.
 - **Before release**, check all inputs and the active chain again. Wait for every batch that shares a key. A commitment does not reserve the coins. Earlier key exposure, censorship or a competing payment can still win.
 - **To retry**, rebroadcast identical bytes. Follow the [P2MR signing rules](DIP-P2MR.md#wallet-safety). A new plan cannot cancel a released sweep.
