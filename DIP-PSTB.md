@@ -120,6 +120,13 @@ The publisher needs only this script and a value. A dedicated payment, an unrela
 
 The body holds the 48-byte migration key P. For every d6 spend, sweep or refund, the signing key is P from the body, and R is the policy B root of that P. There is no tag and no N in the body. The d6 leaf and the exact length of 80 bytes identify it, and the input's sequence carries N.
 
+#### Why require a positive value?
+
+- **UTXO spam.** Each unused commitment occupies space in the UTXO set. Requiring a positive value ties up some DOGE for each usable commitment. Even one koinu meets this rule, so it offers limited protection against spam. Dust and relay policies remain separate.
+- **Refunds.** A refund spends only the commitment and must return a positive amount to the migration address. A zero-value commitment could never do that. Wallets should allow enough for the refund fee and a remaining output that peers will relay.
+- **Consensus compatibility.** PSTB checks the positive value when the commitment is spent. It uses the existing transaction format and ordinary UTXO accounting. This proposed soft fork adds no general ban on zero-value outputs.
+- **Historical proofs.** The UTXO entry records the confirmation height used to check the delay. This works independently of the amount. No historical transaction lookup or Merkle inclusion proof is needed.
+
 ### 3. Check age and authorize release
 
 Append the commitment as the last input. It must be unspent on the candidate branch. Require `0 < birth(i) < h` for every legacy input, where birth(i) is the height at which that legacy coin was created. Reject unknown heights.
