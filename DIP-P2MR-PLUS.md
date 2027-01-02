@@ -8,21 +8,25 @@ A wallet used to buy lunch and a wallet holding years of savings have different 
 
 P2MR Plus lets the receiver make three decisions when creating a Dogecoin address.
 
-- **Which keys must sign?** Choose P-521 alone for everyday payments, a post-quantum policy, or a combination of both.
+- **Which keys must sign?** Choose one or more signature schemes. Every scheme chosen must sign.
 - **When can the coins be spent?** Choose immediate access or a waiting period that starts when the payment confirms.
 - **What happens if a key is lost?** Optionally give a separate set of keys permission to spend after a longer wait.
 
 The sender only needs the address. The receiver commits to the rules before sharing it. Changing those rules later requires spending the coins to a new output.
 
-### Why offer several signature policies?
+### Why let the receiver choose the signatures?
 
-**Everyday payments.** Policy A uses one 132-byte ECDSA signature on P-521. It takes less space than any of the post-quantum options here. Owners with a device that already supports ECDSA on P-521 can use it for signing. P-521 provides classical security only. Keeping a small spending balance is a wallet recommendation. The protocol imposes no amount limit.
+**Everyday payments.** A single ECDSA signature on P-521 is 132 bytes. It takes less space than any of the post-quantum options here. Owners with a device that already supports ECDSA on P-521 can use it for signing. P-521 provides classical security only. Keeping a small spending balance is a wallet recommendation. The protocol imposes no amount limit.
 
 **Long-term savings.** A future large-scale quantum computer could put classical signatures at risk. A receiver can choose a hash-based signature (SHRINCS), a lattice-based signature (Falcon), or require both. Using both reduces reliance on any one post-quantum design. It also means carrying two signatures and keeping both keys available.
 
-**Hybrid protection.** Some owners want to keep a classical signing device while adopting post-quantum signatures. They can add P-521 to any post-quantum policy. For example, B+ requires both SHRINCS and P-521. If one signing scheme fails, the other signature is still required. The trade-off is more verification work and another key to back up.
+**Hybrid protection.** Some owners want to keep a classical signing device while adopting post-quantum signatures. They can add P-521, secp256k1 or both to any post-quantum choice. If one signing scheme fails, the other signature is still required. The trade-off is more verification work and another key to back up.
 
-Post-quantum protection is **optional when creating the address**. Once chosen, every permitted way to spend requires the selected post-quantum signatures. A spender cannot fall back to P-521 alone.
+**Why allow secp256k1?** Dogecoin already uses this curve, and many owners have devices that support it. Those devices may still need an update to sign the digest defined here. Adding it costs 98 bytes per spend and keeps a familiar signature in place while newer schemes gain experience. It adds no quantum protection, because a large-scale quantum computer could break both secp256k1 and P-521. It also offers a lower classical security level than P-521, so it is always an additional signature and never the only one.
+
+**An open set instead of a fixed list.** The receiver combines the supported schemes directly, so a new combination of them needs no consensus change. If confidence in a scheme drops, wallets can stop including it in new addresses. Existing outputs keep their original set until they are spent.
+
+Post-quantum protection is **optional when creating the address**. Once chosen, every permitted way to spend requires the selected post-quantum signatures. A spender cannot fall back to classical signatures alone.
 
 ### Why have both a timelock and recovery?
 
@@ -34,9 +38,9 @@ A **recovery path** gives the owner another way to spend if a payment key is los
 
 ## Example — Alice's spending wallet and savings
 
-Alice keeps a small balance for daily purchases in a policy A address with no delay. To pay for lunch, she signs once with P-521.
+Alice keeps a small balance for daily purchases in an address that requires only P-521 and has no delay. To pay for lunch, she signs once.
 
-For savings, Alice chooses B+. Her phone holds a SHRINCS key and a separate device holds a P-521 key. She stores a different pair of B+ keys offline for recovery. She wants the savings locked for 144 blocks and the backup keys available after 1,440 blocks.
+For savings, Alice requires SHRINCS and P-521. Her phone holds a SHRINCS key and a separate device holds a P-521 key. She stores a different SHRINCS and P-521 pair offline for recovery. She wants the savings locked for 144 blocks and the backup keys available after 1,440 blocks.
 
 Her deposit confirms at height 100,000.
 
@@ -50,25 +54,30 @@ If Alice loses her phone at height 100,500, she can use both offline keys at 101
 
 ## Scope
 
-This proposal introduces a limited form of Segregated Witness (SegWit) to carry signatures, a native witness version 2 output and seven signature policies. Existing pay-to-public-key-hash (P2PKH) addresses keep working. Owners choose whether to move their coins.
+This proposal introduces a limited form of Segregated Witness (SegWit) to carry signatures, a native witness version 2 output and a choice of required signatures from four suites. Existing pay-to-public-key-hash (P2PKH) addresses keep working. Owners choose whether to move their coins.
 
-## Signature policies
+## Signature sets
 
-The receiver selects one row per path. The last column gives the only valid order of signature suites for that policy.
+The receiver chooses a set of signature suites for each path. Every suite in the set must sign.
 
-| Policy | Required signatures | Suite bytes |
-|---|---|---|
-| A | ECDSA on P-521 | `05` |
-| B | SHRINCS | `04` |
-| B+ | SHRINCS **and** P-521 | `04 05` |
-| C | Falcon-padded-1024 | `06` |
-| C+ | Falcon-padded-1024 **and** P-521 | `06 05` |
-| D | SHRINCS **and** Falcon-padded-1024 | `04 06` |
-| D+ | SHRINCS **and** Falcon-padded-1024 **and** P-521 | `04 06 05` |
+![P2MR Plus signature sets. One leaf holds a payment path and an optional recovery path, each with its own set. The table lists the 14 valid combinations of SHRINCS, Falcon-1024, P-521 and secp256k1 with their key and signature sizes. secp256k1 alone is not valid.](p2mr-plus-signature-sets.png)
 
-Each output has exactly one payment path and at most one recovery path. Each path requires every signature in its row. No path accepts secp256k1.
+| Order | Suite | Suite byte | Type |
+|---|---|---|---|
+| 1 | SHRINCS | `04` | Post-quantum, hash-based |
+| 2 | Falcon-padded-1024 | `06` | Post-quantum, lattice-based |
+| 3 | ECDSA on P-521 | `05` | Classical |
+| 4 | ECDSA on secp256k1 | `07` | Classical, additional signature only |
 
-Recovery must include every payment suite and at least one of SHRINCS or Falcon. Each path uses separate keys. A B+ payment permits B+ or D+ recovery. An A payment permits B+, C+ or D+ recovery. A D+ payment permits only D+ recovery. If a required signing algorithm becomes unusable, both paths may be affected.
+A set is valid when it meets all of these rules.
+
+- It contains one to four suites from the table, each at most once.
+- Its suites appear in the table order. SHRINCS with P-521 and secp256k1 is encoded as `04 05 07`.
+- It contains at least one suite other than secp256k1.
+
+These rules give 14 valid sets. A set provides post-quantum protection only if it includes SHRINCS or Falcon. P-521 alone and P-521 with secp256k1 are classical.
+
+Each output has exactly one payment path and at most one recovery path. Recovery must include every payment suite and at least one of SHRINCS or Falcon. Each path uses separate keys. For example, a payment set of SHRINCS and P-521 permits recovery with the same two suites, optionally adding Falcon, secp256k1 or both. A P-521 payment requires P-521 and at least one post-quantum suite for recovery. If a required signing algorithm becomes unusable, both paths may be affected.
 
 Once a path opens, its key holders can spend the entire output to any permitted destination. Neither path has priority. The first confirmed spend consumes the output.
 
@@ -76,7 +85,7 @@ Once a path opens, its key holders can spend the entire output to any permitted 
 
 ### Activation
 
-Let `H` be the first block enforcing this proposal. Determine activation from the candidate block's parent. Before `H`, existing consensus rules apply. From `H`, enforce the witness format, block commitment, signature policies, timelocks and verification limits together. Apply the spend rules to all matching inputs regardless of when the output was created. Activation heights, signaling and network identifiers remain subject to review.
+Let `H` be the first block enforcing this proposal. Determine activation from the candidate block's parent. Before `H`, existing consensus rules apply. From `H`, enforce the witness format, block commitment, signature sets, timelocks and verification limits together. Apply the spend rules to all matching inputs regardless of when the output was created. Activation heights, signaling and network identifiers remain subject to review.
 
 Require [BIP 68](https://bips.dev/68/) sequence locks for eligible transactions by `H`. On public networks require BIP 68 to be active before deployment. An opt-in regtest profile may start enforcement at `H`. Keep any earlier enforcement. This proposal leaves the activation schedules of BIP 112 and BIP 113 unchanged.
 
@@ -95,14 +104,14 @@ Use [BIP 144](https://bips.dev/144/) transaction serialization and peer services
 
 ### Address and output
 
-The wallet builds one leaf containing the complete spending policy. Its hash is the 32-byte Merkle root `R`. Encode witness version 2 and `R` using [Bech32m](https://bips.dev/350/). Proposed prefixes are `doge` on mainnet, `tdge` on testnet and `dcrt` on regtest.
+The wallet builds one leaf containing the complete spending rules. Its hash is the 32-byte Merkle root `R`. Encode witness version 2 and `R` using [Bech32m](https://bips.dev/350/). Proposed prefixes are `doge` on mainnet, `tdge` on testnet and `dcrt` on regtest.
 
 ```text
 scriptPubKey = OP_2 PUSH32 <R>     # 52 20 followed by 32 bytes
 scriptSig    = empty
 ```
 
-Every policy produces a 34-byte output script. The address hides the policies and delays. Spending reveals both paths, including the unused key commitments. A payer who needs to verify a lock must obtain the leaf body and check it against the address.
+Every choice produces a 34-byte output script. The address hides the signature sets and delays. Spending reveals both paths, including the unused key commitments. A payer who needs to verify a lock must obtain the leaf body and check it against the address.
 
 ### Leaf encoding
 
@@ -119,8 +128,8 @@ R             = T("TapLeaf", d4 || V(body))
 
 1. Require format byte `00`. Unit `00` counts blocks and `01` counts intervals of 512 seconds. Both paths use the same unit. Use `00` if all delays are zero.
 2. Require one or two paths. Payment comes first. Include recovery exactly when the count is two. Require its delay to exceed the payment delay.
-3. Parse all paths. Each contains one to three 35-byte clauses. Each clause holds a one-byte suite, the two fixed bytes `01 01` and one 32-byte key commitment. Require an exact suite list from the policy table. Enforce the recovery requirements and reject duplicate key commitments anywhere in the body.
-4. Reject unknown fields, truncation and trailing bytes. A valid body is 41 to 219 bytes long. There is no separate key path, Merkle sibling or general script interpreter.
+3. Parse all paths. Each contains one to four 35-byte clauses. Each clause holds a one-byte suite, the two fixed bytes `01 01` and one 32-byte key commitment. Require a valid [signature set](#signature-sets) in the specified order and reject unknown suites. Enforce the recovery requirements and reject duplicate key commitments anywhere in the body.
+4. Reject unknown fields, truncation and trailing bytes. A valid body is 41 to 289 bytes long. There is no separate key path, Merkle sibling or general script interpreter.
 
 ### Spending an output
 
@@ -128,7 +137,7 @@ A witness is an ordered stack of byte strings. Limit each item to 8,192 bytes. I
 
 Require at least two remaining items. The final two are the body and a one-byte odd control. Clear the control's low bit to obtain the leaf version. Require `T("TapLeaf", version || V(body))` to equal the spent program.
 
-Version `d4` uses control `d5` and the rules below. Reserve even versions above `d4` through `fe`, plus `c0` and `c2`, for future soft forks. After checking the framing and root, skip interpretation of reserved bodies and arguments, charge zero signature units and treat the spend as nonstandard for relay. Reject all other versions. Wallets must never issue a reserved leaf. Anyone who knows its body can spend it without a signature.
+Version `d4` uses control `d5` and the rules below. Reserve even versions above `d4` through `fe`, plus `c0` and `c2`, for future soft forks. After checking the framing and root, skip interpretation of reserved bodies and arguments, charge zero signature units and treat the spend as nonstandard for relay. A future signature suite requires one of these versions. Reject all other versions. Wallets must never issue a reserved leaf. Anyone who knows its body can spend it without a signature.
 
 For version `d4`, require exactly the following witness in serialization order.
 
@@ -185,6 +194,8 @@ Number clauses across the complete body. For local index `i`, use `i` on the pay
 
 **P-521 (`05`).** Verify [ECDSA](https://csrc.nist.gov/pubs/fips/186-5/final) on P-521 over SHA-512 of `M`. Require a canonical 67-byte compressed SEC1 public key with prefix `02` or `03` representing a finite point on the curve. The signature is exactly 132 bytes, two unsigned 66-byte big-endian integers `r || s`. For group order `n`, require `1 <= r < n` and `1 <= s <= floor(n/2)`.
 
+**secp256k1 (`07`).** Verify ECDSA on [secp256k1](https://www.secg.org/sec2-v2.pdf) using the 32 bytes of `M` directly as the message hash. Require a canonical 33-byte compressed SEC1 public key with prefix `02` or `03` representing a finite point on the curve. The signature is exactly 64 bytes, two unsigned 32-byte big-endian integers `r || s`. It is not DER encoded. For group order `n`, require `1 <= r < n` and `1 <= s <= floor(n/2)`.
+
 **Falcon (`06`).** Verify Falcon-padded-1024 on the 32 bytes of `M`. Require a 1,793-byte public key starting with `0a` and a 1,280-byte padded signature starting with `3a`. Require valid key encoding and zero padding as in the [Falcon-padded-1024 reference profile](https://github.com/open-quantum-safe/liboqs/tree/0.12.0/src/sig/falcon).
 
 **SHRINCS (`04`).** Use the [SHRINCS draft](https://github.com/bitcoin/bips/pull/2407) at revision `19e39029f73ff8a1b096ec67798d8d9675955406`. The 48-byte public key consists of three 16-byte fields `pk_seed || sl_root || sf_root`. Use the fixed ASCII context `dogecoin/segwit-p2mr/v1`. The verifier supplies this context locally. The contextualized input is `00 17 || context || sf_root || M` for stateless signatures and `00 17 || context || sl_root || M` for stateful signatures.
@@ -201,24 +212,25 @@ The stateful leaf index is an unsigned big-endian integer of `width` bytes follo
 
 ### Verification budget
 
-Signature size and verification work are separate limits. Charge 2,650 units for P-521, 350 for Falcon, 750 for stateless SHRINCS and 200 for stateful SHRINCS. For example, a B+ spend with stateless SHRINCS costs 3,400 units. The unused recovery path costs zero units.
+Signature size and verification work are separate limits. Charge 2,650 units for P-521, 250 for secp256k1, 350 for Falcon, 750 for stateless SHRINCS and 200 for stateful SHRINCS. For example, a spend with stateless SHRINCS and P-521 costs 3,400 units. Adding secp256k1 raises it to 3,650. The secp256k1 cost is provisional until measured in Dogecoin Core. The unused recovery path costs zero units.
 
 1. Before starting or queuing signature checks, resolve block inputs in transaction order against the parent UTXO set and temporary block changes. Skip the coinbase input. Check maturity and reject missing inputs, forward references and double spends.
-2. Use the same witness parser for accounting and validation. Check framing, policies, signer lengths and SHRINCS mode. Count each required signature on the selected path once, including cache hits.
+2. Use the same witness parser for accounting and validation. Check framing, signature sets, signer lengths and SHRINCS mode. Count each required signature on the selected path once, including cache hits.
 3. Use checked 64-bit sums. Reject overflow or totals exceeding **16,000 units per input**, **40,000 per transaction** or **400,000 per block**. Equality passes. Apply the first two limits to mempool entries and all three to block templates and blocks.
 4. Discard temporary accounting on every exit. Validate all signatures against the same candidate block and parent used in the precheck.
 
 ## Wallet guidance
 
-- Display both policies, delays and the earliest recovery time before accepting a deposit. For time-based locks, explain that median chain time can differ from wall-clock time.
+- Offer a few recommended signature sets instead of every combination. State clearly when a set has no post-quantum protection. Uncommon sets can make a wallet easier to recognize when it spends.
+- Display both signature sets, delays and the earliest recovery time before accepting a deposit. For time-based locks, explain that median chain time can differ from wall-clock time.
 - Back up the full leaf body, derivation information and signing keys. Test restoration of both paths. Different key commitments alone cannot prove separate custody. Keep recovery keys independent of the devices they replace.
 - Prefer stateless SHRINCS. For stateful signing, persist each reservation before signing and prevent reuse across devices and backups. If the position is uncertain, stop stateful signing.
-- Preserve the owner's policy on change unless the owner explicitly approves a different one. Show when the change will become spendable. Every new output starts its own delay.
+- Preserve the owner's signature sets and delays on change unless the owner explicitly approves a different one. Show when the change will become spendable. Every new output starts its own delay.
 - A mature recovery path grants full spending authority. To revoke it, spend to a fresh output. Recovery cannot reverse a confirmed payment or prevent someone with the payment keys from spending once their delay expires.
 
 ## Serialization example
 
-This example uses Alice's savings policy with synthetic key commitments. Both paths use B+. The payment delay is 144 blocks and the recovery delay is 1,440 blocks. Concatenate the hex lines to obtain the 149-byte body.
+This example uses Alice's savings address with synthetic key commitments. Both paths require SHRINCS and P-521. The payment delay is 144 blocks and the recovery delay is 1,440 blocks. Concatenate the hex lines to obtain the 149-byte body.
 
 ```text
 000002
@@ -246,6 +258,6 @@ M[3]    = 5c371816b06c2e05f2f86b5949c18b58cc2821eec34e4a451091a45551ce1f15
 
 ## Before deployment
 
-Review suite identifiers, verifier encodings, resource costs and the activation method. Publish signed examples for every policy. Test both paths, mixed keys, missing signatures, invalid recovery policies, annexes, budget boundaries and competing spends.
+Review suite identifiers, verifier encodings, resource costs and the activation method. Publish signed examples for every valid signature set. Test both paths, mixed keys, missing signatures, secp256k1 alone, repeated or misordered suites, invalid recovery sets, annexes, budget boundaries and competing spends.
 
 Compare identical AuxPoW candidates on the same parent across independent implementations. Check acceptance and tip hashes around activation and reorganization. Cover both clocks one unit early and at maturity, invalid witness commitments, legacy NULLDUMMY checks and stripped blocks on older nodes.

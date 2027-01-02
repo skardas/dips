@@ -2,7 +2,7 @@
 
 ## P2MR Plus
 
-[**P2MR Plus**](DIP-P2MR-PLUS.md) is a standalone proposal for Dogecoin payments. Receivers can choose P-521 for everyday spending, post-quantum signatures or a combination of both. They can also set a payment timelock and give separate backup keys a delayed recovery path.
+[**P2MR Plus**](DIP-P2MR-PLUS.md) is a standalone proposal for Dogecoin payments. Receivers choose which signatures a payment requires, such as P-521 for everyday spending, post-quantum signatures or a combination. secp256k1 is available as an additional signature, never alone. They can also set a payment timelock and give separate backup keys a delayed recovery path.
 
 ## Migration options
 
